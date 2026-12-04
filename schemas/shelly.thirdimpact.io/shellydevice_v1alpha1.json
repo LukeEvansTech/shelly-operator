@@ -1,0 +1,198 @@
+{
+  "description": "ShellyDevice represents one discovered Shelly Gen2+ device. Objects are\ncreated and maintained by the discovery sweeper (named by lowercased\nMAC); humans only edit spec.",
+  "properties": {
+    "apiVersion": {
+      "description": "APIVersion defines the versioned schema of this representation of an object.\nServers should convert recognized schemas to the latest internal value, and\nmay reject unrecognized values.\nMore info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+      "type": "string"
+    },
+    "kind": {
+      "description": "Kind is a string value representing the REST resource this object represents.\nServers may infer this from the endpoint the client submits requests to.\nCannot be updated.\nIn CamelCase.\nMore info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+      "type": "string"
+    },
+    "metadata": {
+      "type": "object"
+    },
+    "spec": {
+      "description": "ShellyDeviceSpec holds human-set overrides. The discovery sweeper never\nwrites spec; it is reserved for users (via the fleet repo) to influence\nhow this device is managed.",
+      "properties": {
+        "displayName": {
+          "description": "DisplayName overrides the fleet name map for this device.",
+          "type": "string"
+        },
+        "paused": {
+          "description": "Paused suspends config reconciliation for this device. Discovery\nstill updates status.",
+          "type": "boolean"
+        },
+        "profileRef": {
+          "description": "ProfileRef pins this device to a ShellyProfile by object name (same\nnamespace), bypassing selector matching.",
+          "maxLength": 253,
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "additionalProperties": false
+    },
+    "status": {
+      "description": "ShellyDeviceStatus is owned by the operator: discovery records identity\nand reachability here.",
+      "properties": {
+        "address": {
+          "description": "Address is the host[:port] the device last answered a probe at.",
+          "type": "string"
+        },
+        "app": {
+          "description": "App is the device application name, e.g. \"PlusPlugUK\".",
+          "type": "string"
+        },
+        "authEnabled": {
+          "description": "AuthEnabled reports whether the device requires digest auth.",
+          "type": "boolean"
+        },
+        "availableFirmware": {
+          "description": "AvailableFirmware is the stable firmware version the device\nreports as available to install (from Sys.GetStatus\navailable_updates), empty when the device is current. Beta\nreleases are ignored. Refreshed by the device controller, which\nholds the profile's password: Sys.GetStatus needs credentials on\nan auth-enabled device, so the discovery sweeper cannot read it.",
+          "type": "string"
+        },
+        "conditions": {
+          "description": "Conditions describe the device's reconciliation state.",
+          "items": {
+            "description": "Condition contains details for one aspect of the current state of this API Resource.",
+            "properties": {
+              "lastTransitionTime": {
+                "description": "lastTransitionTime is the last time the condition transitioned from one status to another.\nThis should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.",
+                "format": "date-time",
+                "type": "string"
+              },
+              "message": {
+                "description": "message is a human readable message indicating details about the transition.\nThis may be an empty string.",
+                "maxLength": 32768,
+                "type": "string"
+              },
+              "observedGeneration": {
+                "description": "observedGeneration represents the .metadata.generation that the condition was set based upon.\nFor instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date\nwith respect to the current state of the instance.",
+                "format": "int64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "reason": {
+                "description": "reason contains a programmatic identifier indicating the reason for the condition's last transition.\nProducers of specific condition types may define expected values and meanings for this field,\nand whether the values are considered a guaranteed API.\nThe value should be a CamelCase string.\nThis field may not be empty.",
+                "maxLength": 1024,
+                "minLength": 1,
+                "pattern": "^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$",
+                "type": "string"
+              },
+              "status": {
+                "description": "status of the condition, one of True, False, Unknown.",
+                "enum": [
+                  "True",
+                  "False",
+                  "Unknown"
+                ],
+                "type": "string"
+              },
+              "type": {
+                "description": "type of condition in CamelCase or in foo.example.com/CamelCase.",
+                "maxLength": 316,
+                "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "lastTransitionTime",
+              "message",
+              "reason",
+              "status",
+              "type"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          },
+          "type": "array",
+          "x-kubernetes-list-map-keys": [
+            "type"
+          ],
+          "x-kubernetes-list-type": "map"
+        },
+        "deviceName": {
+          "description": "DeviceName is the name currently configured on the device itself.",
+          "type": "string"
+        },
+        "driftedSections": {
+          "description": "DriftedSections lists config sections that differ from the matched\nprofile (empty when in sync).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "firmware": {
+          "description": "Firmware identifier, e.g. \"20241011-114449/1.4.4-g6d2a586\".",
+          "type": "string"
+        },
+        "gen": {
+          "description": "Gen is the Shelly RPC API generation (2, 3, or 4).",
+          "format": "int32",
+          "type": "integer"
+        },
+        "lastFirmwareUpdate": {
+          "description": "LastFirmwareUpdate records the most recent firmware update the\noperator started on this device (profile updateWhenAvailable). It is\nkept on status, not only as an Event, because Events expire within the\nhour and a failed overnight update needs to be readable the next day.",
+          "properties": {
+            "error": {
+              "description": "Error is set when the call did not come back clean: the device's\nrefusal (e.g. \"-114: Resource unavailable: No update info!\") or a\ntransport failure. Empty means accepted, or still being sent. Whether\nthe device then installed shows up as status.firmware changing and\nstatus.availableFirmware clearing.",
+              "type": "string"
+            },
+            "from": {
+              "description": "From is the firmware the device was running when asked.",
+              "type": "string"
+            },
+            "refused": {
+              "description": "Refused is true only when the device definitely did not act: an RPC\nerror, an auth failure or an HTTP status such as 429. A transport\nerror leaves it false, because the device may have accepted the\nrequest and be flashing, so the operator keeps it quiet all the same.",
+              "type": "boolean"
+            },
+            "target": {
+              "description": "Target is the stable version the device reported as available.",
+              "type": "string"
+            },
+            "time": {
+              "description": "Time the update was requested.",
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "target",
+            "time"
+          ],
+          "type": "object",
+          "additionalProperties": false
+        },
+        "lastSeen": {
+          "description": "LastSeen is when the device last answered a probe.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "mac": {
+          "description": "MAC as reported by the device (uppercase hex, no separators).",
+          "type": "string"
+        },
+        "matchedProfile": {
+          "description": "MatchedProfile is the ShellyProfile currently governing this device.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Model is the device model identifier as reported by the device,\ne.g. \"SNPL-00112UK\".",
+          "type": "string"
+        },
+        "online": {
+          "description": "Online is true while the device answers discovery sweeps.",
+          "type": "boolean"
+        },
+        "restartRequired": {
+          "description": "RestartRequired reports the device's standing \"a setting needs a\nreboot to take effect\" flag, read from Sys.GetStatus.\n\nIt is deliberately separate from the InSync condition, because the\ntwo answer different questions and InSync cannot answer this one:\nInSync compares the device's REPORTED config against the profile, and\na value that needs a restart is already reported as written. So a\ndevice can sit InSync=True with a setting that is not actually live.\nSurfacing it here (rather than only as the transient RestartRequired\nEvent raised at write time) means the state survives, since Events\nexpire long before anyone reboots the device.",
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "additionalProperties": false
+}

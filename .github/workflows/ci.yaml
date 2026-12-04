@@ -54,11 +54,13 @@ jobs:
         run: helm lint charts/shelly-operator
 
       # Regenerate CRDs from the Go API types and fail if the copies bundled
-      # in the chart have drifted from the committed sources.
-      - name: Check chart CRDs are in sync
+      # in the chart, or the JSON schemas built from them, have drifted from
+      # the committed sources. status --porcelain also catches new files.
+      - name: Check chart CRDs and schemas are in sync
         run: |
-          make chart-crds
-          git diff --exit-code charts/shelly-operator/crds/
+          make chart-crds schemas
+          git diff --exit-code charts/shelly-operator/crds/ schemas/
+          test -z "$(git status --porcelain charts/shelly-operator/crds/ schemas/)"
 
   docker-build:
     if: github.event_name == 'pull_request'

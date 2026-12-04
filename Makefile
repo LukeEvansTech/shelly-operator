@@ -51,6 +51,10 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 chart-crds: manifests ## Sync generated CRDs into the Helm chart crds/ directory.
 	cp config/crd/bases/*.yaml charts/shelly-operator/crds/
 
+.PHONY: schemas
+schemas: manifests ## Generate JSON schemas for the CRDs (kubeconform, yaml-language-server) into schemas/.
+	hack/crd-schemas.sh
+
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
 	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt",year=$(YEAR) paths="./..."

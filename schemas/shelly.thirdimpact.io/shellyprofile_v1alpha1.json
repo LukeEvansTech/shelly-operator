@@ -1,0 +1,601 @@
+{
+  "description": "ShellyProfile declares desired configuration for the ShellyDevices its\nselector matches. Profiles are the unit of GitOps config for the fleet.",
+  "properties": {
+    "apiVersion": {
+      "description": "APIVersion defines the versioned schema of this representation of an object.\nServers should convert recognized schemas to the latest internal value, and\nmay reject unrecognized values.\nMore info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+      "type": "string"
+    },
+    "kind": {
+      "description": "Kind is a string value representing the REST resource this object represents.\nServers may infer this from the endpoint the client submits requests to.\nCannot be updated.\nIn CamelCase.\nMore info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+      "type": "string"
+    },
+    "metadata": {
+      "type": "object"
+    },
+    "spec": {
+      "description": "ShellyProfileSpec declares desired configuration for a set of devices.",
+      "properties": {
+        "config": {
+          "description": "Config declares the desired device configuration. Omitted sections\nare unmanaged.",
+          "properties": {
+            "auth": {
+              "description": "AuthSection declares whether device auth must be enabled, and where the\nadmin password lives.",
+              "properties": {
+                "enable": {
+                  "type": "boolean"
+                },
+                "passwordSecretRef": {
+                  "description": "PasswordSecretRef names a Secret (same namespace) and key holding\nthe device admin password. Required to enforce enable=true, and\nused to authenticate to devices that already have auth enabled.",
+                  "properties": {
+                    "key": {
+                      "description": "Key within the Secret's data holding the value.",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Name of the Secret.",
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "name"
+                  ],
+                  "type": "object",
+                  "additionalProperties": false
+                }
+              },
+              "type": "object",
+              "additionalProperties": false
+            },
+            "ble": {
+              "description": "BLESection maps to the device's ble (Bluetooth Low Energy) configuration.",
+              "properties": {
+                "enable": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object",
+              "additionalProperties": false
+            },
+            "cloud": {
+              "description": "CloudSection maps to the device's cloud configuration.",
+              "properties": {
+                "enable": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object",
+              "additionalProperties": false
+            },
+            "firmware": {
+              "description": "FirmwareSection manages the device's firmware auto-update schedule\njob -- the Gen2 mechanism behind \"automatic updates\". It is a\npseudo-section backed by Schedule RPCs (like auth, it is not part of\nShelly.GetConfig). Only stable-channel updates are ever scheduled.",
+              "properties": {
+                "autoUpdate": {
+                  "description": "AutoUpdate declares whether the device keeps itself on the latest\nstable firmware via a daily self-check (00:00 device-local time,\nmatching the job the Shelly app creates). Any enabled schedule job\ncalling Shelly.Update with stage \"stable\" satisfies it regardless\nof timespec; jobs targeting other stages are drift. nil leaves the\ndevice's setting unmanaged.",
+                  "type": "boolean"
+                }
+              },
+              "type": "object",
+              "additionalProperties": false
+            },
+            "mqtt": {
+              "description": "MQTTSection maps to the device's mqtt configuration.",
+              "properties": {
+                "enable": {
+                  "type": "boolean"
+                },
+                "server": {
+                  "description": "Server is the MQTT broker address (host:port). Required when enable\nis true.",
+                  "type": "string"
+                }
+              },
+              "type": "object",
+              "x-kubernetes-validations": [
+                {
+                  "message": "server is required when enable is true",
+                  "rule": "!has(self.enable) || self.enable == false || (has(self.server) && size(self.server) > 0)"
+                }
+              ],
+              "additionalProperties": false
+            },
+            "name": {
+              "description": "NameSection enables device-name management.",
+              "properties": {
+                "managed": {
+                  "description": "Managed enables name reconciliation for matching devices. The\ndesired name is resolved from ShellyDevice spec.displayName,\nfalling back to the fleet name-map ConfigMap (configurable via the\noperator's --name-map flag, default \"shelly-names\", keyed by\nlowercased MAC). false leaves the device name untouched.",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "managed"
+              ],
+              "type": "object",
+              "additionalProperties": false
+            },
+            "schedules": {
+              "description": "Schedules manages timed schedule jobs on the device (Schedule RPCs). When\nthis section is present, the operator takes FULL OWNERSHIP of all\nnon-firmware schedule jobs on the device: any job not declared in this\nsection will be deleted. A profile without this section leaves all\nschedules untouched.",
+              "properties": {
+                "jobs": {
+                  "description": "Jobs is the list of schedule jobs the operator must maintain.",
+                  "items": {
+                    "description": "ScheduleJobSpec declares one schedule job.",
+                    "properties": {
+                      "calls": {
+                        "description": "Calls is the list of RPC invocations the job performs when it fires.",
+                        "items": {
+                          "description": "ScheduleCallSpec is one RPC call a schedule job performs.",
+                          "properties": {
+                            "method": {
+                              "description": "Method is the RPC method name, e.g. \"Switch.Set\". Shelly.Update is\nrejected here -- firmware auto-update is managed by config.firmware.",
+                              "type": "string"
+                            },
+                            "params": {
+                              "description": "Params is arbitrary JSON forwarded verbatim as the RPC method's params.\nUse this to pass device-specific arguments, e.g. {\"id\":0,\"on\":true}.",
+                              "x-kubernetes-preserve-unknown-fields": true
+                            }
+                          },
+                          "required": [
+                            "method"
+                          ],
+                          "type": "object",
+                          "x-kubernetes-validations": [
+                            {
+                              "message": "Shelly.Update is managed by the firmware section (config.firmware.autoUpdate), not the schedule section",
+                              "rule": "self.method != 'Shelly.Update'"
+                            }
+                          ],
+                          "additionalProperties": false
+                        },
+                        "minItems": 1,
+                        "type": "array"
+                      },
+                      "enable": {
+                        "description": "Enable controls whether the job is active. Defaults to true when omitted.",
+                        "type": "boolean"
+                      },
+                      "timespec": {
+                        "description": "Timespec is a Shelly cron-like spec, e.g. \"0 0 22 * * *\" (seconds\nminutes hours dom month dow). See the Shelly Schedule.Create documentation\nfor the accepted format.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "calls",
+                      "timespec"
+                    ],
+                    "type": "object",
+                    "additionalProperties": false
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object",
+              "additionalProperties": false
+            },
+            "switch": {
+              "description": "SwitchSection applies to every switch component the device exposes\n(switch:0, switch:1, ...). Per-component overrides are not supported in\nv1alpha1; all switch components on a device receive the same declared\nvalues.",
+              "properties": {
+                "autoOff": {
+                  "type": "boolean"
+                },
+                "autoOffDelay": {
+                  "description": "AutoOffDelay in seconds.",
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "autoOn": {
+                  "type": "boolean"
+                },
+                "autoOnDelay": {
+                  "description": "AutoOnDelay in seconds.",
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "autorecoverVoltageErrors": {
+                  "description": "AutorecoverVoltageErrors controls whether the switch automatically\nre-enables itself after a voltage-limit trip.",
+                  "type": "boolean"
+                },
+                "currentLimit": {
+                  "description": "CurrentLimit in amps; the switch turns off above it.",
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "initialState": {
+                  "description": "InitialState is the output state after power-on.",
+                  "enum": [
+                    "on",
+                    "off",
+                    "restore_last",
+                    "match_input"
+                  ],
+                  "type": "string"
+                },
+                "powerLimit": {
+                  "description": "PowerLimit in watts; the switch turns off above it.",
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "voltageLimit": {
+                  "description": "VoltageLimit in volts; the switch turns off above it.",
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "type": "object",
+              "additionalProperties": false
+            },
+            "system": {
+              "description": "SystemSection maps to the device's sys configuration.",
+              "properties": {
+                "debugLevel": {
+                  "description": "DebugLevel sets the device's debug verbosity (sys.debug.level).\nShelly devices accept levels 0-4; 0 disables debug output. Only\nnon-negative values are accepted.",
+                  "format": "int32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "discoverable": {
+                  "description": "Discoverable controls whether the device is visible via mDNS/BLE\nadvertisement (sys.device.discoverable).",
+                  "type": "boolean"
+                },
+                "ecoMode": {
+                  "description": "EcoMode toggles the device's power-saving mode (sys.device.eco_mode).",
+                  "type": "boolean"
+                },
+                "latitude": {
+                  "description": "Latitude sets the device's geographic latitude (sys.location.lat).\nMust be a decimal number, e.g. \"51.5074\". Used for sunrise/sunset\nschedules on the device.",
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "longitude": {
+                  "description": "Longitude sets the device's geographic longitude (sys.location.lon).\nMust be a decimal number, e.g. \"-0.1278\".",
+                  "pattern": "^-?\\d+(\\.\\d+)?$",
+                  "type": "string"
+                },
+                "sntpServer": {
+                  "description": "SNTPServer sets the NTP server the device uses for time sync\n(sys.sntp.server), e.g. \"time.cloudflare.com\".",
+                  "type": "string"
+                },
+                "timezone": {
+                  "description": "Timezone sets the device's local timezone (sys.location.tz), e.g.\n\"Europe/London\". See the Shelly API docs for the accepted tz strings.",
+                  "type": "string"
+                }
+              },
+              "type": "object",
+              "additionalProperties": false
+            },
+            "ui": {
+              "description": "UI manages the plug LED ring and physical button on plug models that\nexpose a *_ui component (e.g. PlusPlugUK). Relay-only devices that\nhave no *_ui component in their config are unaffected; this section\nis a no-op for them.",
+              "properties": {
+                "buttonInMode": {
+                  "description": "ButtonInMode controls the physical button behaviour.\nmomentary = press-and-release toggles,\nfollow = output tracks button state,\nflip = each press toggles,\ndetached = button does not affect the relay.",
+                  "enum": [
+                    "momentary",
+                    "follow",
+                    "flip",
+                    "detached"
+                  ],
+                  "type": "string"
+                },
+                "ledMode": {
+                  "description": "LEDMode controls what the LED ring displays.\npower = brightness tracks power consumption,\nswitch = on/off state,\noff = always off.",
+                  "enum": [
+                    "power",
+                    "switch",
+                    "off"
+                  ],
+                  "type": "string"
+                },
+                "nightMode": {
+                  "description": "NightMode configures the LED night-mode dimming schedule.",
+                  "properties": {
+                    "activeBetween": {
+                      "description": "ActiveBetween is a [start, end] pair of \"HH:MM\" 24-hour local times\nthat bound the night-mode window.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 2,
+                      "type": "array"
+                    },
+                    "brightness": {
+                      "description": "Brightness is the LED brightness percentage during night mode (0-100).",
+                      "format": "int32",
+                      "maximum": 100,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "enable": {
+                      "description": "Enable turns night-mode dimming on or off.",
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object",
+                  "additionalProperties": false
+                }
+              },
+              "type": "object",
+              "additionalProperties": false
+            },
+            "wifi": {
+              "description": "WifiSection maps to the device's wifi configuration. The sta (primary)\nand sta1 (fallback) client networks are managed, as are the onboard AP\nand roaming settings. Devices never report stored WiFi passwords, so\npassword drift is undetectable -- passwords are injected at apply time\nwhenever a network's section is written for another reason (ssid or\nenable drift). AP and roam fields carry no passwords and are diffed\ndirectly.",
+              "properties": {
+                "ap": {
+                  "description": "AP configures the device's onboard access point (wifi.ap).",
+                  "properties": {
+                    "enable": {
+                      "description": "Enable turns the onboard AP on or off (wifi.ap.enable).",
+                      "type": "boolean"
+                    },
+                    "rangeExtender": {
+                      "description": "RangeExtender enables the AP range-extender mode\n(wifi.ap.range_extender.enable).",
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object",
+                  "additionalProperties": false
+                },
+                "roam": {
+                  "description": "Roam configures the client roaming parameters (wifi.roam).",
+                  "properties": {
+                    "interval": {
+                      "description": "Interval is the roaming scan interval in seconds\n(wifi.roam.interval).",
+                      "format": "int32",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "rssiThreshold": {
+                      "description": "RSSIThreshold is the RSSI level (dBm) below which the device will\nattempt to roam to a stronger AP (wifi.roam.rssi_thr).",
+                      "format": "int32",
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object",
+                  "additionalProperties": false
+                },
+                "sta": {
+                  "description": "Sta is the primary client network.",
+                  "properties": {
+                    "enable": {
+                      "type": "boolean"
+                    },
+                    "passSecretRef": {
+                      "description": "PassSecretRef names a Secret (same namespace) and key holding the\nnetwork password. Omit for open networks or to keep whatever\npassword is already stored on the device.",
+                      "properties": {
+                        "key": {
+                          "description": "Key within the Secret's data holding the value.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Name of the Secret.",
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "name"
+                      ],
+                      "type": "object",
+                      "additionalProperties": false
+                    },
+                    "ssid": {
+                      "description": "SSID of the network. Required when enable is true.",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "ssid is required when enable is true",
+                      "rule": "!has(self.enable) || self.enable == false || (has(self.ssid) && size(self.ssid) > 0)"
+                    }
+                  ],
+                  "additionalProperties": false
+                },
+                "sta1": {
+                  "description": "Sta1 is the fallback client network, used by the device when sta is\nunreachable. During a migration, point sta1 at the old network so a\nbad sta rollout cannot strand devices.",
+                  "properties": {
+                    "enable": {
+                      "type": "boolean"
+                    },
+                    "passSecretRef": {
+                      "description": "PassSecretRef names a Secret (same namespace) and key holding the\nnetwork password. Omit for open networks or to keep whatever\npassword is already stored on the device.",
+                      "properties": {
+                        "key": {
+                          "description": "Key within the Secret's data holding the value.",
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Name of the Secret.",
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "name"
+                      ],
+                      "type": "object",
+                      "additionalProperties": false
+                    },
+                    "ssid": {
+                      "description": "SSID of the network. Required when enable is true.",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "x-kubernetes-validations": [
+                    {
+                      "message": "ssid is required when enable is true",
+                      "rule": "!has(self.enable) || self.enable == false || (has(self.ssid) && size(self.ssid) > 0)"
+                    }
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "type": "object",
+              "x-kubernetes-validations": [
+                {
+                  "message": "sta and sta1 must not declare the same ssid",
+                  "rule": "!has(self.sta) || !has(self.sta1) || !has(self.sta.ssid) || !has(self.sta1.ssid) || self.sta.ssid != self.sta1.ssid"
+                }
+              ],
+              "additionalProperties": false
+            },
+            "ws": {
+              "description": "WSSection maps to the device's outbound WebSocket (ws) configuration.",
+              "properties": {
+                "enable": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object",
+              "additionalProperties": false
+            }
+          },
+          "type": "object",
+          "additionalProperties": false
+        },
+        "mode": {
+          "default": "observe",
+          "description": "Mode controls whether drift is only reported (observe) or also\ncorrected by writing the drifted sections to the device (enforce).\nEnforcement applies safest-first with auth second-to-last and wifi\ndead last; failures surface on the InSync condition with reason\nApplyFailed.",
+          "enum": [
+            "observe",
+            "enforce"
+          ],
+          "type": "string"
+        },
+        "priority": {
+          "description": "Priority breaks ties when several profiles match a device: highest\nwins, then lexicographically smallest profile name. Omitted means\npriority 0.",
+          "format": "int32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rebootWhenRequired": {
+          "default": false,
+          "description": "RebootWhenRequired lets the operator reboot a matched device when the\ndevice reports that a setting needs a restart to take effect\n(status.restartRequired). Default false: a reboot is a physical act on\nwhatever the plug feeds, so it is opt-in per profile rather than\nfleet-wide.\n\nOnly ever set this on profiles whose loads tolerate an interruption.\nDo NOT set it on a profile covering an out-of-band access path or\nanything mid-task -- clearing a config flag is never worth losing the\nroute you would use to fix a failure.\n\nIgnored in observe mode: a profile that does not write config has no\nbusiness rebooting hardware.",
+          "type": "boolean"
+        },
+        "rebootWindow": {
+          "description": "RebootWindow restricts rebootWhenRequired to a daily time window, so\ndevices are not power-cycled at whatever moment a reconcile happens to\nnotice. Omitted means any time.\n\nIgnored unless rebootWhenRequired is set.",
+          "properties": {
+            "end": {
+              "description": "End of the window, \"HH:MM\" in 24-hour local time. An End earlier than\nStart wraps over midnight, e.g. 23:00-01:00.",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+              "type": "string"
+            },
+            "start": {
+              "description": "Start of the window, \"HH:MM\" in 24-hour local time.",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+              "type": "string"
+            },
+            "timeZone": {
+              "description": "TimeZone is the IANA zone the window is expressed in, e.g.\n\"Europe/London\". Defaults to UTC.\n\nSet it explicitly if you mean wall-clock time: the operator container\nhas no TZ of its own, so an unset zone means a \"09:00\" window fires at\n10:00 local through British Summer Time. Naming the zone also makes the\nwindow follow DST rather than drifting by an hour twice a year.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "end",
+            "start"
+          ],
+          "type": "object",
+          "additionalProperties": false
+        },
+        "selector": {
+          "description": "Selector matches ShellyDevices by their discovery labels\n(shelly.thirdimpact.io/model, /app, /gen). A nil selector matches no\ndevices -- such a profile applies only via ShellyDevice\nspec.profileRef. An empty non-nil selector matches every device in\nthe namespace.",
+          "properties": {
+            "matchExpressions": {
+              "description": "matchExpressions is a list of label selector requirements. The requirements are ANDed.",
+              "items": {
+                "description": "A label selector requirement is a selector that contains values, a key, and an operator that\nrelates the key and values.",
+                "properties": {
+                  "key": {
+                    "description": "key is the label key that the selector applies to.",
+                    "type": "string"
+                  },
+                  "operator": {
+                    "description": "operator represents a key's relationship to a set of values.\nValid operators are In, NotIn, Exists and DoesNotExist.",
+                    "type": "string"
+                  },
+                  "values": {
+                    "description": "values is an array of string values. If the operator is In or NotIn,\nthe values array must be non-empty. If the operator is Exists or DoesNotExist,\nthe values array must be empty. This array is replaced during a strategic\nmerge patch.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "x-kubernetes-list-type": "atomic"
+                  }
+                },
+                "required": [
+                  "key",
+                  "operator"
+                ],
+                "type": "object",
+                "additionalProperties": false
+              },
+              "type": "array",
+              "x-kubernetes-list-type": "atomic"
+            },
+            "matchLabels": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels\nmap is equivalent to an element of matchExpressions, whose key field is \"key\", the\noperator is \"In\", and the values array contains only \"value\". The requirements are ANDed.",
+              "type": "object"
+            }
+          },
+          "type": "object",
+          "x-kubernetes-map-type": "atomic",
+          "additionalProperties": false
+        },
+        "updateWhenAvailable": {
+          "default": false,
+          "description": "UpdateWhenAvailable lets the operator install a pending STABLE\nfirmware update itself, by calling Shelly.Update on the device, inside\nupdateWindow. Default false.\n\nThis exists because the device's own 00:00 auto-update job\n(config.firmware.autoUpdate) fails silently: it has left most of a\nfleet on the previous release for days while the update sat\navailable, with the job enabled and correct, and nothing on the device\nrecords why. An update the operator starts has a caller that sees the\nanswer, so a failure lands on status.lastFirmwareUpdate instead of\nvanishing. Keep autoUpdate on alongside it as the fallback.\n\nUpdates are spread out: at most one device starts an update per\n--firmware-update-spacing, fleet-wide. A firmware update reboots the\ndevice, so the same load caveats as rebootWhenRequired apply.\n\nIgnored in observe mode.",
+          "type": "boolean"
+        },
+        "updateWindow": {
+          "description": "UpdateWindow is the daily window in which updateWhenAvailable may\nstart an update. Required when updateWhenAvailable is set: unlike a\npending restart, nothing about a firmware update is urgent enough to\njustify \"whenever a reconcile notices\".",
+          "properties": {
+            "end": {
+              "description": "End of the window, \"HH:MM\" in 24-hour local time. An End earlier than\nStart wraps over midnight, e.g. 23:00-01:00.",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+              "type": "string"
+            },
+            "start": {
+              "description": "Start of the window, \"HH:MM\" in 24-hour local time.",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+              "type": "string"
+            },
+            "timeZone": {
+              "description": "TimeZone is the IANA zone the window is expressed in, e.g.\n\"Europe/London\". Defaults to UTC.\n\nSet it explicitly if you mean wall-clock time: the operator container\nhas no TZ of its own, so an unset zone means a \"09:00\" window fires at\n10:00 local through British Summer Time. Naming the zone also makes the\nwindow follow DST rather than drifting by an hour twice a year.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "end",
+            "start"
+          ],
+          "type": "object",
+          "additionalProperties": false
+        }
+      },
+      "type": "object",
+      "x-kubernetes-validations": [
+        {
+          "message": "updateWindow is required when updateWhenAvailable is true",
+          "rule": "!has(self.updateWhenAvailable) || self.updateWhenAvailable == false || has(self.updateWindow)"
+        }
+      ],
+      "additionalProperties": false
+    }
+  },
+  "type": "object",
+  "additionalProperties": false
+}

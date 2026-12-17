@@ -1,22 +1,24 @@
 {{define "content"}}
 <h1>Fleet</h1>
-<p class="muted">{{len .Devices}} devices. Read-only: changes go through git.</p>
+<p class="muted">{{len .Devices}} device{{if ne (len .Devices) 1}}s{{end}}. Changes are managed through Git.</p>
+{{if .Devices}}
 <table>
-<tr><th>Device</th><th>Name</th><th>Room</th><th>Type</th><th>Model</th><th>Address</th><th>Online</th><th>Update</th><th>Profile</th><th>In Sync</th><th>Drift</th></tr>
+<thead><tr><th scope="col">Device</th><th scope="col">Name</th><th scope="col">Room</th><th scope="col">Type</th><th scope="col">Model</th><th scope="col">Address</th><th scope="col">Online</th><th scope="col">Update</th><th scope="col">Profile</th><th scope="col">In Sync</th><th scope="col">Drift</th></tr></thead><tbody>
 {{range .Devices}}
 <tr>
-<td><a href="/device/{{.Object}}">{{.Object}}</a></td>
-<td>{{.Name}}</td>
-<td>{{.Room}}</td>
-<td>{{.Type}}</td>
-<td>{{.Model}}</td>
-<td>{{.Address}}</td>
-<td>{{if .Online}}<span class="pill ok">online</span>{{else}}<span class="pill bad">offline</span>{{end}}</td>
-<td>{{if .Update}}<span class="pill warn">{{.Update}}</span>{{end}}</td>
-<td>{{.Profile}}</td>
-<td><span class="pill {{.SyncClass}}">{{.Sync}}</span></td>
-<td>{{.Drift}}</td>
+<td data-label="Device"><a href="/device/{{.Object}}">{{.Object}}</a></td>
+<td data-label="Name">{{.Name}}</td>
+<td data-label="Room">{{.Room}}</td>
+<td data-label="Type">{{.Type}}</td>
+<td data-label="Model">{{.Model}}</td>
+<td data-label="Address">{{.Address}}</td>
+<td data-label="Online">{{if .Online}}<span class="pill ok">online</span>{{else}}<span class="pill bad">offline</span>{{end}}</td>
+<td data-label="Update">{{if .Update}}<span class="pill warn">{{.Update}}</span>{{end}}</td>
+<td data-label="Profile">{{.Profile}}</td>
+<td data-label="In Sync"><span class="pill {{.SyncClass}}">{{.Sync}}</span></td>
+<td data-label="Drift">{{.Drift}}</td>
 </tr>
 {{end}}
-</table>
+</tbody></table>
+{{else}}<p>No devices to show.</p>{{end}}
 {{end}}

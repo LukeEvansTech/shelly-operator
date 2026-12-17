@@ -7,8 +7,10 @@ package dashboard
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"embed"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"sort"
@@ -64,7 +66,17 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /{$}", s.handleFleet)
 	mux.HandleFunc("GET /device/{name}", s.handleDevice)
 	mux.HandleFunc("GET /profiles", s.handleProfiles)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// Only the operation, error type and the same opaque reference used on the page reach the log.
+func diagnostic(operation string, err error) string {
+	ref := rand.Text()[:12]
+	logf.Log.WithName("dashboard").Info(operation, "reference", ref, "type", fmt.Sprintf("%T", err))
+	return operation + " (reference " + ref + ")"
 }
 
 type fleetRow struct {
@@ -75,7 +87,7 @@ type fleetRow struct {
 func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 	var devs shellyv1alpha1.ShellyDeviceList
 	if err := s.Client.List(r.Context(), &devs, client.InNamespace(s.Namespace)); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, diagnostic("Could not read the fleet.", err), http.StatusInternalServerError)
 		return
 	}
 	rows := make([]fleetRow, 0, len(devs.Items))
@@ -123,8 +135,8 @@ func render(w http.ResponseWriter, t *template.Template, data any) {
 	// with the actual cause thrown away.
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, "layout", data); err != nil {
-		logf.Log.WithName("dashboard").Error(err, "Could not render dashboard page")
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+
+		http.Error(w, diagnostic("Could not render the page.", err), http.StatusInternalServerError)
 		return
 	}
 	_, _ = buf.WriteTo(w)

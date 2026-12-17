@@ -1,19 +1,50 @@
 {{define "layout"}}<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="refresh" content="30">
-<title>shelly-operator</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shelly</title>
 <style>
-body{background:#0f172a;color:#e2e8f0;font-family:ui-sans-serif,system-ui,sans-serif;margin:0;padding:2rem}
-a{color:#38bdf8;text-decoration:none} a:hover{text-decoration:underline}
-table{border-collapse:collapse;width:100%;margin-top:1rem}
-th,td{border-bottom:1px solid #1e293b;padding:.5rem .75rem;text-align:left;font-size:.9rem}
-th{color:#94a3b8;font-weight:600;text-transform:uppercase;font-size:.75rem}
-.pill{padding:.15rem .5rem;border-radius:9999px;font-size:.75rem}
-.ok{background:#064e3b;color:#6ee7b7}.bad{background:#7f1d1d;color:#fca5a5}.unk{background:#3f3f46;color:#d4d4d8}.warn{background:#78350f;color:#fcd34d}
-pre{background:#1e293b;padding:1rem;border-radius:.5rem;overflow:auto;font-size:.8rem}
-h1,h2{font-weight:600} nav{margin-bottom:1.5rem} nav a{margin-right:1rem}
-.muted{color:#64748b}
+:root{color-scheme:light dark;--ink:#172033;--paper:#f8fafc;--surface:#fff;--line:#cbd5e1;--accent:#475569;--muted:#526176}
+@media(prefers-color-scheme:dark){
+  :root{--ink:#e2e8f0;--paper:#0f172a;--surface:#172236;--line:#36445a;--accent:#a9b6c6;--muted:#adbbcf}
+}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);font:1rem/1.5 system-ui,sans-serif;margin:0 auto;max-width:96rem;padding:clamp(1rem,3vw,2rem);overflow-wrap:anywhere}
+a{color:var(--accent);text-underline-offset:.2em}
+nav{display:flex;align-items:center;gap:1rem;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:1rem}
+button{margin-inline-start:auto;font:inherit;color:var(--ink);border-radius:.5rem;border:1px solid var(--line);background:var(--surface);padding:.6rem .85rem;cursor:pointer}
+a:focus-visible,button:focus-visible,pre:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+table{background:var(--surface);border-collapse:collapse;width:100%;margin-top:1rem;table-layout:fixed}
+th,td{border-bottom:1px solid var(--line);padding:.6rem;text-align:left;font-size:.925rem;vertical-align:top}
+th{color:var(--muted);font-weight:600}
+.pill{padding:.15rem .5rem;border-radius:1rem;font-size:.85rem}
+.ok{background:#064e3b;color:#d1fae5}.bad{background:#7f1d1d;color:#fee2e2}.unk{background:#3f3f46;color:#f4f4f5}.warn{background:#78350f;color:#fef3c7}
+pre{background:var(--surface);padding:1rem;border-radius:.5rem;overflow:auto;max-width:100%;font-size:.875rem}
+h1,h2{font-weight:600;line-height:1.25}.muted{color:var(--muted)}
+@media(max-width:68rem){
+  table,tbody,tr,td{display:block}table{background:none}
+  thead{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+  tr{background:var(--surface);border:1px solid var(--line);border-radius:.75rem;margin-bottom:1rem}
+  td{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);align-items:baseline;gap:.75rem}
+  td:before{content:attr(data-label);font-weight:600;color:var(--muted)}
+  td:empty{display:none}td:last-child{border:0}
+  td .pill{justify-self:start;max-width:100%}
+}
 </style></head><body>
-<nav><a href="/">Fleet</a><a href="/profiles">Profiles</a></nav>
-{{template "content" .}}
+<nav aria-label="Dashboard"><strong>Shelly</strong><a href="/">Fleet</a><a href="/profiles">Profiles</a>
+<button type="button" id="refresh" hidden>Pause refresh</button></nav>
+<main>{{template "content" .}}</main>
+<script>
+const toggle = document.getElementById("refresh");
+let paused = false;
+toggle.hidden = false;
+toggle.addEventListener("click", () => {
+  paused = !paused;
+  toggle.textContent = paused ? "Resume refresh" : "Pause refresh";
+});
+setInterval(() => {
+  if (!paused && !document.hidden && document.activeElement === document.body && !window.getSelection().toString()) {
+    location.reload();
+  }
+}, 30000);
+</script>
 </body></html>{{end}}

@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"encoding/json"
-	"fmt"
 	"html/template"
 	"net/http"
 	"regexp"
@@ -40,7 +39,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, diagnostic("Could not read the device.", err), http.StatusInternalServerError)
 		return
 	}
 
@@ -52,19 +51,20 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		Gen:     dev.Status.Gen, Online: dev.Status.Online, Sync: sync, SyncClass: class,
 	}
 	if c := meta.FindStatusCondition(dev.Status.Conditions, shellyv1alpha1.ConditionInSync); c != nil {
-		view.Message = c.Message
+		// A controller condition can include upstream error text.
+		view.Message = c.Reason
 	}
 
 	var profiles shellyv1alpha1.ShellyProfileList
 	if err := s.Client.List(ctx, &profiles, client.InNamespace(s.Namespace)); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, diagnostic("Could not read the profiles.", err), http.StatusInternalServerError)
 		return
 	}
 	profile, _ := drift.MatchProfile(&dev, profiles.Items)
 
 	name, nameErr := fleet.ResolveName(ctx, s.Reader, &dev, s.NameMapName, s.RegistryName)
 	if nameErr != nil {
-		view.Message = appendMsg(view.Message, fmt.Sprintf("name map unavailable: %v", nameErr))
+		view.Message = appendMsg(view.Message, diagnostic("Name map unavailable.", nameErr))
 	}
 	view.Name = name
 
@@ -72,7 +72,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	if dev.Status.Online && dev.Status.Address != "" && profile != nil {
 		password, pwErr := fleet.ResolvePassword(ctx, s.Reader, dev.Namespace, profile.Spec.Config.Auth)
 		if pwErr != nil {
-			view.Message = appendMsg(view.Message, fmt.Sprintf("password secret unavailable: %v", pwErr))
+			view.Message = appendMsg(view.Message, diagnostic("Password secret unavailable.", pwErr))
 		}
 		opts := []shelly.Option{shelly.WithHTTPClient(s.HTTP)}
 		if password != "" {
@@ -83,8 +83,15 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 			desired := drift.Render(profile.Spec.Config, name, actual)
 			findings, diffErr := drift.Diff(desired, actual)
 			if diffErr != nil {
-				view.Message = appendMsg(view.Message, fmt.Sprintf("diff failed: %v", diffErr))
+				view.Message = appendMsg(view.Message, diagnostic("Diff failed.", diffErr))
 			} else {
+				for i, finding := range findings {
+					if secretKeyPattern.MatchString(finding.Section + "." + finding.Path) {
+						findings[i].Want, findings[i].Have = "[redacted]", "[redacted]"
+					} else {
+						findings[i].Want, findings[i].Have = redactValue(finding.Want), redactValue(finding.Have)
+					}
+				}
 				view.Findings = findings
 			}
 			redactedDesired := make(map[string]any, len(desired))
@@ -96,16 +103,12 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 			for k, raw := range actual {
 				var v any
 				if err := json.Unmarshal(raw, &v); err == nil {
-					if m, ok := v.(map[string]any); ok {
-						actualTree[k] = redactSecrets(m)
-					} else {
-						actualTree[k] = v
-					}
+					actualTree[k] = v
 				}
 			}
-			view.Actual = mustJSON(actualTree)
+			view.Actual = mustJSON(redactSecrets(actualTree))
 		} else {
-			view.Message = appendMsg(view.Message, fmt.Sprintf("live config fetch failed: %v", err))
+			view.Message = appendMsg(view.Message, diagnostic("Live config fetch failed.", err))
 		}
 	}
 
@@ -122,12 +125,12 @@ func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var profiles shellyv1alpha1.ShellyProfileList
 	if err := s.Client.List(ctx, &profiles, client.InNamespace(s.Namespace)); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, diagnostic("Could not read the profiles.", err), http.StatusInternalServerError)
 		return
 	}
 	var devs shellyv1alpha1.ShellyDeviceList
 	if err := s.Client.List(ctx, &devs, client.InNamespace(s.Namespace)); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, diagnostic("Could not read the profiles.", err), http.StatusInternalServerError)
 		return
 	}
 	counts := map[string]int{}
@@ -191,7 +194,7 @@ func appendMsg(existing, add string) string {
 func mustJSON(v any) string {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
-		return fmt.Sprintf("render error: %v", err)
+		return diagnostic("Render error.", err)
 	}
 	return string(b)
 }

@@ -42,7 +42,7 @@ toggle.addEventListener("click", () => {
   toggle.textContent = paused ? "Resume refresh" : "Pause refresh";
 });
 setInterval(() => {
-  if (!paused && !document.hidden && document.activeElement === document.body && !window.getSelection().toString()) {
+  if (!paused && !document.hidden && [document.body, toggle].includes(document.activeElement) && !window.getSelection().toString()) {
     location.reload();
   }
 }, 30000);

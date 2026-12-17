@@ -18,6 +18,8 @@ import (
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
 )
 
+const redacted = "[redacted]"
+
 var (
 	deviceTmpl   = template.Must(template.ParseFS(tmplFS, "templates/layout.html", "templates/device.html"))
 	profilesTmpl = template.Must(template.ParseFS(tmplFS, "templates/layout.html", "templates/profiles.html"))
@@ -87,7 +89,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 			} else {
 				for i, finding := range findings {
 					if secretKeyPattern.MatchString(finding.Section + "." + finding.Path) {
-						findings[i].Want, findings[i].Have = "[redacted]", "[redacted]"
+						findings[i].Want, findings[i].Have = redacted, redacted
 					} else {
 						findings[i].Want, findings[i].Have = redactValue(finding.Want), redactValue(finding.Have)
 					}
@@ -160,7 +162,7 @@ func redactSecrets(m map[string]any) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {
 		if secretKeyPattern.MatchString(k) && v != nil {
-			out[k] = "[redacted]"
+			out[k] = redacted
 			continue
 		}
 		out[k] = redactValue(v)

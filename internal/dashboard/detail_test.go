@@ -121,8 +121,6 @@ func TestProfilesView(t *testing.T) {
 	}
 }
 
-const redacted = "[redacted]"
-
 func TestRedactSecrets(t *testing.T) {
 	in := map[string]any{
 		"sta":   map[string]any{"ssid": "net", "pass": "x", "password": "y"},

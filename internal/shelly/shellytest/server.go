@@ -29,6 +29,12 @@ import (
 // and validates in every Authorization header.
 const testNonce = "testnonce1"
 
+// Response fields several RPC methods share.
+const (
+	keyRestartRequired = "restart_required"
+	keyRev             = "rev"
+)
+
 // Device is the mutable state behind a fake Shelly device. Populate the
 // identity fields and InitialConfig, InitialSchedules, and AvailableUpdates,
 // then pass it to New. Do not modify any field after New returns. Inspect
@@ -289,7 +295,7 @@ func (d *Device) handleSysGetStatus(w http.ResponseWriter, id int64) {
 	}
 	writeJSON(w, rpcResult(id, map[string]any{
 		"available_updates": avail,
-		"restart_required":  d.RestartRequired,
+		keyRestartRequired:  d.RestartRequired,
 	}))
 }
 
@@ -317,7 +323,7 @@ func (d *Device) handleScheduleList(w http.ResponseWriter, id int64) {
 	if jobs == nil {
 		jobs = []map[string]any{}
 	}
-	writeJSON(w, rpcResult(id, map[string]any{"jobs": jobs, "rev": d.scheduleRev}))
+	writeJSON(w, rpcResult(id, map[string]any{"jobs": jobs, keyRev: d.scheduleRev}))
 }
 
 func (d *Device) handleScheduleCreate(w http.ResponseWriter, id int64, params json.RawMessage) {
@@ -331,7 +337,7 @@ func (d *Device) handleScheduleCreate(w http.ResponseWriter, id int64, params js
 	d.nextSchedID++
 	d.schedules = append(d.schedules, job)
 	d.scheduleRev++
-	writeJSON(w, rpcResult(id, map[string]any{"id": job["id"], "rev": d.scheduleRev}))
+	writeJSON(w, rpcResult(id, map[string]any{"id": job["id"], keyRev: d.scheduleRev}))
 }
 
 func (d *Device) handleScheduleUpdate(w http.ResponseWriter, id int64, params json.RawMessage) {
@@ -363,7 +369,7 @@ func (d *Device) handleScheduleUpdate(w http.ResponseWriter, id int64, params js
 	}
 	d.schedules[idx] = merge(d.schedules[idx], raw)
 	d.scheduleRev++
-	writeJSON(w, rpcResult(id, map[string]any{"rev": d.scheduleRev}))
+	writeJSON(w, rpcResult(id, map[string]any{keyRev: d.scheduleRev}))
 }
 
 func (d *Device) handleScheduleDelete(w http.ResponseWriter, id int64, params json.RawMessage) {
@@ -387,7 +393,7 @@ func (d *Device) handleScheduleDelete(w http.ResponseWriter, id int64, params js
 	}
 	d.schedules = append(d.schedules[:idx], d.schedules[idx+1:]...)
 	d.scheduleRev++
-	writeJSON(w, rpcResult(id, map[string]any{"rev": d.scheduleRev}))
+	writeJSON(w, rpcResult(id, map[string]any{keyRev: d.scheduleRev}))
 }
 
 func (d *Device) handleSetConfig(w http.ResponseWriter, id int64, method string, params json.RawMessage) {
@@ -396,7 +402,7 @@ func (d *Device) handleSetConfig(w http.ResponseWriter, id int64, method string,
 		return
 	}
 	if d.IgnoreSetConfig {
-		writeJSON(w, rpcResult(id, map[string]any{"restart_required": d.RestartOnSetConfig}))
+		writeJSON(w, rpcResult(id, map[string]any{keyRestartRequired: d.RestartOnSetConfig}))
 		return
 	}
 	comp := strings.ToLower(strings.TrimSuffix(method, ".SetConfig"))
@@ -412,7 +418,7 @@ func (d *Device) handleSetConfig(w http.ResponseWriter, id int64, method string,
 		comp = fmt.Sprintf("%s:%d", comp, *p.ID)
 	}
 	d.config[comp] = merge(d.config[comp], p.Config)
-	writeJSON(w, rpcResult(id, map[string]any{"restart_required": d.RestartOnSetConfig}))
+	writeJSON(w, rpcResult(id, map[string]any{keyRestartRequired: d.RestartOnSetConfig}))
 }
 
 // idOf normalises a job "id" value that may be int (set by the fake) or

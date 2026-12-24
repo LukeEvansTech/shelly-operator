@@ -29,18 +29,21 @@ import (
 	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 )
 
+// deviceLabels identify a device on every series.
+var deviceLabels = []string{"mac", "name", "room", "appliance"}
+
 // Metric descriptions shared across all Collect calls (created once).
 var (
 	descOnline = prometheus.NewDesc(
 		"shelly_device_online",
 		"1 if the device is online (answers discovery sweeps), 0 otherwise",
-		[]string{"mac", "name", "room", "appliance"}, nil,
+		deviceLabels, nil,
 	)
 
 	descInSync = prometheus.NewDesc(
 		"shelly_device_in_sync",
 		"1 if the device InSync condition is True, 0 otherwise",
-		[]string{"mac", "name", "room", "appliance"}, nil,
+		deviceLabels, nil,
 	)
 
 	// shelly_device_in_sync reads 0 both for a device that has drifted and for
@@ -54,7 +57,7 @@ var (
 	descUpdateAvailable = prometheus.NewDesc(
 		"shelly_device_update_available",
 		"1 if a firmware update is available for the device, 0 otherwise",
-		[]string{"mac", "name", "room", "appliance"}, nil,
+		deviceLabels, nil,
 	)
 
 	// Deliberately its own series rather than something folded into
@@ -65,7 +68,7 @@ var (
 	descRestartRequired = prometheus.NewDesc(
 		"shelly_device_restart_required",
 		"1 if the device reports a setting that needs a restart to take effect, 0 otherwise",
-		[]string{"mac", "name", "room", "appliance"}, nil,
+		deviceLabels, nil,
 	)
 
 	// The operator's own Shelly.Update was refused and the same version is
@@ -76,7 +79,7 @@ var (
 	descFirmwareUpdateRefused = prometheus.NewDesc(
 		"shelly_device_firmware_update_refused",
 		"1 if the operator's last Shelly.Update was refused and that version is still pending, 0 otherwise",
-		[]string{"mac", "name", "room", "appliance"}, nil,
+		deviceLabels, nil,
 	)
 )
 

@@ -13,6 +13,9 @@ import (
 // uiKeyRe matches the component key for plug UI config (e.g. "pluguk_ui").
 var uiKeyRe = regexp.MustCompile(`^[a-z0-9]+_ui$`)
 
+// keyEnable is the on/off field most Shelly config sections share.
+const keyEnable = "enable"
+
 // Render maps a profile's declared config onto the device's component
 // namespace ("sys", "mqtt", "switch:0", ...). Only declared fields are
 // emitted, and leaf values are JSON-normalized (bool/string/float64) so
@@ -36,15 +39,15 @@ func Render(cfg shellyv1alpha1.ProfileConfig, desiredName string, actual map[str
 	}
 
 	if cfg.Cloud != nil && cfg.Cloud.Enable != nil {
-		out["cloud"] = map[string]any{"enable": *cfg.Cloud.Enable}
+		out["cloud"] = map[string]any{keyEnable: *cfg.Cloud.Enable}
 	}
 
 	if cfg.BLE != nil && cfg.BLE.Enable != nil {
-		out["ble"] = map[string]any{"enable": *cfg.BLE.Enable}
+		out["ble"] = map[string]any{keyEnable: *cfg.BLE.Enable}
 	}
 
 	if cfg.WS != nil && cfg.WS.Enable != nil {
-		out["ws"] = map[string]any{"enable": *cfg.WS.Enable}
+		out["ws"] = map[string]any{keyEnable: *cfg.WS.Enable}
 	}
 
 	if cfg.Wifi != nil {
@@ -139,7 +142,7 @@ func renderUILeds(ui *shellyv1alpha1.UISection) map[string]any {
 func renderNightMode(nm *shellyv1alpha1.NightMode) map[string]any {
 	out := map[string]any{}
 	if nm.Enable != nil {
-		out["enable"] = *nm.Enable
+		out[keyEnable] = *nm.Enable
 	}
 	if nm.Brightness != nil {
 		out["brightness"] = float64(*nm.Brightness)
@@ -264,7 +267,7 @@ func renderMQTT(mqtt *shellyv1alpha1.MQTTSection) map[string]any {
 	}
 	m := map[string]any{}
 	if mqtt.Enable != nil {
-		m["enable"] = *mqtt.Enable
+		m[keyEnable] = *mqtt.Enable
 	}
 	if mqtt.Server != "" {
 		m["server"] = mqtt.Server
@@ -330,7 +333,7 @@ func renderWifiNetwork(n *shellyv1alpha1.WifiNetwork) map[string]any {
 	}
 	m := map[string]any{}
 	if n.Enable != nil {
-		m["enable"] = *n.Enable
+		m[keyEnable] = *n.Enable
 	}
 	if n.SSID != "" {
 		m["ssid"] = n.SSID
@@ -349,10 +352,10 @@ func renderWifiAP(ap *shellyv1alpha1.WifiAP) map[string]any {
 	}
 	m := map[string]any{}
 	if ap.Enable != nil {
-		m["enable"] = *ap.Enable
+		m[keyEnable] = *ap.Enable
 	}
 	if ap.RangeExtender != nil {
-		m["range_extender"] = map[string]any{"enable": *ap.RangeExtender}
+		m["range_extender"] = map[string]any{keyEnable: *ap.RangeExtender}
 	}
 	if len(m) == 0 {
 		return nil

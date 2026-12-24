@@ -217,7 +217,10 @@ previously added to 'dist/chart/values.yaml' or 'dist/chart/manager/manager.yaml
 is manually re-applied afterwards.
 
 ## Contributing
-// TODO(user): Add detailed information on how you would like others to contribute to this project
+
+Open an issue or a pull request. Run `make lint test` first; after changing an
+API type, also run `make manifests generate chart-crds schemas` and commit the
+result.
 
 **NOTE:** Run `make help` for more information on all potential `make` targets
 

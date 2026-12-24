@@ -36,8 +36,7 @@ func TestCallWrongPassword(t *testing.T) {
 
 	c := shelly.NewClient(hostOf(srv.URL), shelly.WithPassword("wrong"))
 	err := c.Call(context.Background(), "Shelly.GetDeviceInfo", nil, nil)
-	var authErr *shelly.AuthError
-	if !errors.As(err, &authErr) {
+	if _, ok := errors.AsType[*shelly.AuthError](err); !ok {
 		t.Fatalf("expected *AuthError, got %v", err)
 	}
 }

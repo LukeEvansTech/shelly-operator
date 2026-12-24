@@ -25,8 +25,7 @@ func TestSetAuthLifecycle(t *testing.T) {
 
 	// Unauthenticated client is now rejected; authenticated client works.
 	err := shelly.NewClient(host).Call(ctx, "Shelly.GetDeviceInfo", nil, nil)
-	var authErr *shelly.AuthError
-	if !errors.As(err, &authErr) {
+	if _, ok := errors.AsType[*shelly.AuthError](err); !ok {
 		t.Fatalf("expected AuthError, got %v", err)
 	}
 	authed := shelly.NewClient(host, shelly.WithPassword("pw1"))

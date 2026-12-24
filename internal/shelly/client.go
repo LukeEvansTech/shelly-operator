@@ -122,8 +122,7 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	}
 	resp, err := c.postRetrying(ctx, payload)
 	if err != nil {
-		var authErr *AuthError
-		if errors.As(err, &authErr) {
+		if authErr, ok := errors.AsType[*AuthError](err); ok {
 			return authErr
 		}
 		return fmt.Errorf("shelly: %s %s: %w", method, c.host, err)

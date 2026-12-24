@@ -50,8 +50,7 @@ func TestCallNoCredentialsAgainstProtectedDevice(t *testing.T) {
 	defer srv.Close()
 
 	err := shelly.NewClient(hostOf(srv.URL)).Call(context.Background(), "Shelly.GetDeviceInfo", nil, nil)
-	var authErr *shelly.AuthError
-	if !errors.As(err, &authErr) {
+	if _, ok := errors.AsType[*shelly.AuthError](err); !ok {
 		t.Fatalf("expected *AuthError, got %v", err)
 	}
 	if d.Challenges() != 1 {

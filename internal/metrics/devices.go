@@ -22,31 +22,42 @@ import (
 	"fmt"
 
 	"github.com/prometheus/client_golang/prometheus"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 )
 
+// deviceLabels identify a device on every series.
+var deviceLabels = []string{"mac", "name", "room", "appliance"}
+
 // Metric descriptions shared across all Collect calls (created once).
 var (
 	descOnline = prometheus.NewDesc(
 		"shelly_device_online",
 		"1 if the device is online (answers discovery sweeps), 0 otherwise",
-		[]string{"mac", "name", "room", "appliance"}, nil,
+		deviceLabels, nil,
 	)
 
 	descInSync = prometheus.NewDesc(
 		"shelly_device_in_sync",
 		"1 if the device InSync condition is True, 0 otherwise",
-		[]string{"mac", "name", "room", "appliance"}, nil,
+		deviceLabels, nil,
+	)
+
+	// shelly_device_in_sync reads 0 both for a device that has drifted and for
+	// one whose config could not be read. This series tells the two apart.
+	descInSyncReason = prometheus.NewDesc(
+		"shelly_device_in_sync_reason",
+		"Always 1; status and reason carry the device InSync condition. Absent until the condition is first set",
+		[]string{"mac", "name", "room", "appliance", "status", "reason"}, nil,
 	)
 
 	descUpdateAvailable = prometheus.NewDesc(
 		"shelly_device_update_available",
 		"1 if a firmware update is available for the device, 0 otherwise",
-		[]string{"mac", "name", "room", "appliance"}, nil,
+		deviceLabels, nil,
 	)
 
 	// Deliberately its own series rather than something folded into
@@ -57,7 +68,7 @@ var (
 	descRestartRequired = prometheus.NewDesc(
 		"shelly_device_restart_required",
 		"1 if the device reports a setting that needs a restart to take effect, 0 otherwise",
-		[]string{"mac", "name", "room", "appliance"}, nil,
+		deviceLabels, nil,
 	)
 
 	// The operator's own Shelly.Update was refused and the same version is
@@ -68,7 +79,7 @@ var (
 	descFirmwareUpdateRefused = prometheus.NewDesc(
 		"shelly_device_firmware_update_refused",
 		"1 if the operator's last Shelly.Update was refused and that version is still pending, 0 otherwise",
-		[]string{"mac", "name", "room", "appliance"}, nil,
+		deviceLabels, nil,
 	)
 )
 
@@ -91,17 +102,19 @@ func NewDeviceCollector(reader client.Reader, namespace, registryName string) *D
 }
 
 // Describe implements prometheus.Collector. It sends the descriptors for all
-// four gauge families to the channel.
+// gauge families to the channel.
 func (c *DeviceCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- descOnline
 	ch <- descInSync
+	ch <- descInSyncReason
 	ch <- descUpdateAvailable
 	ch <- descRestartRequired
 	ch <- descFirmwareUpdateRefused
 }
 
 // Collect implements prometheus.Collector. It lists all ShellyDevices in the
-// configured namespace and emits one sample per device per metric.
+// configured namespace and emits one sample per device per metric, except
+// shelly_device_in_sync_reason, which needs the InSync condition to exist.
 func (c *DeviceCollector) Collect(ch chan<- prometheus.Metric) {
 	var list shellyv1alpha1.ShellyDeviceList
 	if err := c.reader.List(context.Background(), &list, client.InNamespace(c.namespace)); err != nil {
@@ -119,7 +132,13 @@ func (c *DeviceCollector) Collect(ch chan<- prometheus.Metric) {
 			boolToFloat(dev.Status.Online), mac, name, room, appliance)
 
 		ch <- prometheus.MustNewConstMetric(descInSync, prometheus.GaugeValue,
-			inSyncValue(dev.Status.Conditions), mac, name, room, appliance)
+			boolToFloat(meta.IsStatusConditionTrue(dev.Status.Conditions, shellyv1alpha1.ConditionInSync)),
+			mac, name, room, appliance)
+
+		if c := meta.FindStatusCondition(dev.Status.Conditions, shellyv1alpha1.ConditionInSync); c != nil {
+			ch <- prometheus.MustNewConstMetric(descInSyncReason, prometheus.GaugeValue,
+				1, mac, name, room, appliance, string(c.Status), c.Reason)
+		}
 
 		ch <- prometheus.MustNewConstMetric(descUpdateAvailable, prometheus.GaugeValue,
 			boolToFloat(dev.Status.AvailableFirmware != ""), mac, name, room, appliance)
@@ -176,20 +195,6 @@ func (c *DeviceCollector) labelValues(ctx context.Context, dev *shellyv1alpha1.S
 	}
 
 	return mac, name, entry.Room, entry.Type
-}
-
-// inSyncValue returns 1 if the InSync condition is True, 0 for all other
-// states (False, Unknown, or absent).
-func inSyncValue(conditions []metav1.Condition) float64 {
-	for _, c := range conditions {
-		if c.Type == shellyv1alpha1.ConditionInSync {
-			if c.Status == metav1.ConditionTrue {
-				return 1
-			}
-			return 0
-		}
-	}
-	return 0 // absent
 }
 
 // boolToFloat converts a bool to a Prometheus gauge value.

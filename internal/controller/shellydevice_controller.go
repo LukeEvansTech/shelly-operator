@@ -161,8 +161,7 @@ func (r *ShellyDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	if err != nil {
 		reason := shellyv1alpha1.ReasonConfigFetchFailed
 		msg := fmt.Sprintf("fetching device config: %v", err)
-		var authErr *shelly.AuthError
-		if errors.As(err, &authErr) {
+		if _, ok := errors.AsType[*shelly.AuthError](err); ok {
 			reason = shellyv1alpha1.ReasonAuthRequired
 			if password == "" {
 				msg = "device requires auth and no password is configured (set spec.config.auth.passwordSecretRef)"
@@ -299,8 +298,7 @@ func (r *ShellyDeviceReconciler) runEnforce(
 	var authNow bool
 	findings, applied, authNow, applyErr = r.enforceAndRecheck(ctx, c, dev, profile, desired, desiredName, password, wifiPw, findings, dev.Status.AuthEnabled)
 	if applyErr != nil {
-		var rerr *recheckError
-		if errors.As(applyErr, &rerr) {
+		if _, ok := errors.AsType[*recheckError](applyErr); ok {
 			// A recheck failure right after a wifi write is the expected
 			// migration outcome (the device moved networks), not an error.
 			if slices.Contains(applied, sectionWifi) {

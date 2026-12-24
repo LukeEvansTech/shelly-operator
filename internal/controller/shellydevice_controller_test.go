@@ -746,9 +746,6 @@ func TestEnforceNonConvergenceDamping(t *testing.T) {
 	}
 }
 
-//go:fix inline
-func ptrInt32(v int32) *int32 { return new(v) }
-
 func TestEnforceDampingRearmsOnValueChange(t *testing.T) {
 	ns := newNamespace(t)
 	fake := &shellytest.Device{ID: "dev32", MAC: "AABBCCDDEE3C", Gen: 2, IgnoreSetConfig: true, InitialConfig: map[string]map[string]any{
@@ -758,7 +755,7 @@ func TestEnforceDampingRearmsOnValueChange(t *testing.T) {
 	defer srv.Close()
 	createDevice(t, ns, "AABBCCDDEE3C", hostOf(srv.URL), true, false, "")
 	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
-		Switch: &shellyv1alpha1.SwitchSection{AutoOffDelay: ptrInt32(300)},
+		Switch: &shellyv1alpha1.SwitchSection{AutoOffDelay: new(int32(300))},
 	})
 
 	r, _ := newReconciler()
@@ -783,7 +780,7 @@ func TestEnforceDampingRearmsOnValueChange(t *testing.T) {
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "plugs"}, &p); err != nil {
 		t.Fatal(err)
 	}
-	p.Spec.Config.Switch.AutoOffDelay = ptrInt32(600)
+	p.Spec.Config.Switch.AutoOffDelay = new(int32(600))
 	if err := k8sClient.Update(context.Background(), &p); err != nil {
 		t.Fatal(err)
 	}
@@ -802,7 +799,7 @@ func TestEnforceSwitchConfig(t *testing.T) {
 	defer srv.Close()
 	createDevice(t, ns, "AABBCCDDEE3D", hostOf(srv.URL), true, false, "")
 	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
-		Switch: &shellyv1alpha1.SwitchSection{AutoOff: new(true), AutoOffDelay: ptrInt32(300)},
+		Switch: &shellyv1alpha1.SwitchSection{AutoOff: new(true), AutoOffDelay: new(int32(300))},
 	})
 
 	r, _ := newReconciler()
@@ -836,8 +833,8 @@ func TestEnforceSwitchProtectionLimits(t *testing.T) {
 	createDevice(t, ns, "AABBCCDDEE3E", hostOf(srv.URL), true, false, "")
 	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
 		Switch: &shellyv1alpha1.SwitchSection{
-			VoltageLimit:             ptrInt32(260),
-			CurrentLimit:             ptrInt32(16),
+			VoltageLimit:             new(int32(260)),
+			CurrentLimit:             new(int32(16)),
 			AutorecoverVoltageErrors: new(true),
 		},
 	})
@@ -1473,7 +1470,7 @@ func TestEnforceUINightMode(t *testing.T) {
 		UI: &shellyv1alpha1.UISection{
 			NightMode: &shellyv1alpha1.NightMode{
 				Enable:        new(true),
-				Brightness:    ptrInt32(50),
+				Brightness:    new(int32(50)),
 				ActiveBetween: []string{"23:00", "06:00"},
 			},
 		},
@@ -1833,8 +1830,8 @@ func TestEnforceWifiRoam(t *testing.T) {
 	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
 		Wifi: &shellyv1alpha1.WifiSection{
 			Roam: &shellyv1alpha1.WifiRoam{
-				RSSIThreshold: ptrInt32(-80),
-				Interval:      ptrInt32(60),
+				RSSIThreshold: new(int32(-80)),
+				Interval:      new(int32(60)),
 			},
 		},
 	})
@@ -1874,7 +1871,7 @@ func TestEnforceWifiAPAndRoamInSync(t *testing.T) {
 	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
 		Wifi: &shellyv1alpha1.WifiSection{
 			AP:   &shellyv1alpha1.WifiAP{Enable: new(false)},
-			Roam: &shellyv1alpha1.WifiRoam{RSSIThreshold: ptrInt32(-80), Interval: ptrInt32(60)},
+			Roam: &shellyv1alpha1.WifiRoam{RSSIThreshold: new(int32(-80)), Interval: new(int32(60))},
 		},
 	})
 
@@ -2003,7 +2000,7 @@ func TestEnforceSysDebugLevel(t *testing.T) {
 	defer srv.Close()
 	createDevice(t, ns, "AABBCCDDE030", hostOf(srv.URL), true, false, "")
 	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
-		System: &shellyv1alpha1.SystemSection{DebugLevel: ptrInt32(0)},
+		System: &shellyv1alpha1.SystemSection{DebugLevel: new(int32(0))},
 	})
 
 	r, _ := newReconciler()
@@ -2049,7 +2046,7 @@ func TestEnforceSysDebugLevelDoesNotClobberSntp(t *testing.T) {
 	createDevice(t, ns, "AABBCCDDE031", hostOf(srv.URL), true, false, "")
 	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
 		System: &shellyv1alpha1.SystemSection{
-			DebugLevel: ptrInt32(0),
+			DebugLevel: new(int32(0)),
 			SNTPServer: new(sntpCloudflare),
 		},
 	})

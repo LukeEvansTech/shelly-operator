@@ -135,6 +135,34 @@ shelly_device_in_sync{appliance="",mac="AABBCC000004",name="dev-absent",room=""}
 	}
 }
 
+// TestDeviceCollector_InSyncReason verifies that a drifted device and an
+// unreadable one, which both read 0 on shelly_device_in_sync, are told apart,
+// and that a device without the condition emits no series.
+func TestDeviceCollector_InSyncReason(t *testing.T) {
+	devDrifted := makeDevice("aabbcc000001", "AABBCC000001", "dev-drifted", true, metav1.ConditionFalse, "")
+	devDrifted.Status.Conditions[0].Reason = shellyv1alpha1.ReasonDrifted
+	devUnreadable := makeDevice("aabbcc000002", "AABBCC000002", "dev-unreadable", true, metav1.ConditionUnknown, "")
+	devUnreadable.Status.Conditions[0].Reason = shellyv1alpha1.ReasonConfigFetchFailed
+	devAbsent := makeDevice("aabbcc000003", "AABBCC000003", "dev-absent", true, "", "")
+
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(newScheme()).
+		WithStatusSubresource(&shellyv1alpha1.ShellyDevice{}).
+		WithObjects(devDrifted, devUnreadable, devAbsent).
+		Build()
+
+	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "")
+
+	expected := `# HELP shelly_device_in_sync_reason Always 1; status and reason carry the device InSync condition. Absent until the condition is first set
+# TYPE shelly_device_in_sync_reason gauge
+shelly_device_in_sync_reason{appliance="",mac="AABBCC000001",name="dev-drifted",reason="Drifted",room="",status="False"} 1
+shelly_device_in_sync_reason{appliance="",mac="AABBCC000002",name="dev-unreadable",reason="ConfigFetchFailed",room="",status="Unknown"} 1
+`
+	if err := testutil.CollectAndCompare(col, strings.NewReader(expected), "shelly_device_in_sync_reason"); err != nil {
+		t.Errorf("shelly_device_in_sync_reason mismatch:\n%v", err)
+	}
+}
+
 // TestDeviceCollector_UpdateAvailable verifies shelly_device_update_available:
 // non-empty availableFirmware -> 1, empty -> 0.
 func TestDeviceCollector_UpdateAvailable(t *testing.T) {

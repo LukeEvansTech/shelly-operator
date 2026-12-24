@@ -15,6 +15,9 @@ import (
 // Schedule.Delete.
 const sectionFirmware = "firmware"
 
+// havePresent is what a finding shows for a schedule job that exists.
+const havePresent = "present"
+
 // autoUpdateTimespec matches the job the Shelly app creates when
 // "automatic updates" is toggled on, so operator-created jobs are
 // indistinguishable from app-created ones. Compliance checking is
@@ -98,7 +101,7 @@ func firmwareFindings(want bool, jobs []shelly.ScheduleJob) []drift.Finding {
 				Want: "no non-stable Shelly.Update job", Have: "non-stable stage"})
 		case !want:
 			fs = append(fs, drift.Finding{Section: sectionFirmware, Path: fmt.Sprintf("job:%d", j.ID),
-				Want: "no Shelly.Update job", Have: "present"})
+				Want: "no Shelly.Update job", Have: havePresent})
 		case !j.Enable:
 			fs = append(fs, drift.Finding{Section: sectionFirmware, Path: fmt.Sprintf("job:%d", j.ID),
 				Want: "enabled", Have: "disabled"})

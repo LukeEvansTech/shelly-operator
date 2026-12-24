@@ -24,6 +24,9 @@ linters:
     - unused
     - logcheck
   settings:
+    goconst:
+      # Repeated literals in tests read better than shared constants.
+      ignore-tests: true
     custom:
       logcheck:
         type: "module"

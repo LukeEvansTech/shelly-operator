@@ -224,7 +224,7 @@ func scheduleActions(section *shellyv1alpha1.ScheduleSection, deviceJobs []shell
 			finding: drift.Finding{
 				Section: sectionSchedule,
 				Path:    fmt.Sprintf("spec:%d:timespec=%s", si, spec.Timespec),
-				Want:    "present",
+				Want:    havePresent,
 				Have:    "absent",
 			},
 		})
@@ -247,7 +247,7 @@ func scheduleActions(section *shellyv1alpha1.ScheduleSection, deviceJobs []shell
 				Section: sectionSchedule,
 				Path:    fmt.Sprintf("job:%d", dj.ID),
 				Want:    "absent",
-				Have:    "present",
+				Have:    havePresent,
 			},
 		})
 	}

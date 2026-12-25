@@ -17,6 +17,8 @@ limitations under the License.
 package metrics_test
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -24,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -82,7 +85,7 @@ func TestDeviceCollector_Online(t *testing.T) {
 		WithObjects(onlineDev, offlineDev).
 		Build()
 
-	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "")
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "")
 
 	reg := prometheus.NewPedanticRegistry()
 	if err := reg.Register(col); err != nil {
@@ -121,7 +124,7 @@ func TestDeviceCollector_InSync(t *testing.T) {
 		WithObjects(devTrue, devFalse, devUnknown, devAbsent).
 		Build()
 
-	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "")
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "")
 
 	expected := `# HELP shelly_device_in_sync 1 if the device InSync condition is True, 0 otherwise
 # TYPE shelly_device_in_sync gauge
@@ -151,7 +154,7 @@ func TestDeviceCollector_InSyncReason(t *testing.T) {
 		WithObjects(devDrifted, devUnreadable, devAbsent).
 		Build()
 
-	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "")
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "")
 
 	expected := `# HELP shelly_device_in_sync_reason Always 1; status and reason carry the device InSync condition. Absent until the condition is first set
 # TYPE shelly_device_in_sync_reason gauge
@@ -176,7 +179,7 @@ func TestDeviceCollector_UpdateAvailable(t *testing.T) {
 		WithObjects(devUpdate, devCurrent).
 		Build()
 
-	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "")
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "")
 
 	expected := `# HELP shelly_device_update_available 1 if a firmware update is available for the device, 0 otherwise
 # TYPE shelly_device_update_available gauge
@@ -203,7 +206,7 @@ func TestDeviceCollector_LabelValues(t *testing.T) {
 		WithObjects(devWithName, devNoName).
 		Build()
 
-	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "")
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "")
 
 	expected := `# HELP shelly_device_online 1 if the device is online (answers discovery sweeps), 0 otherwise
 # TYPE shelly_device_online gauge
@@ -242,7 +245,7 @@ func TestDeviceCollector_RegistryLabels(t *testing.T) {
 		WithObjects(registry, fromRegistry, withOverride, noEntry).
 		Build()
 
-	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "shelly-registry")
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "shelly-registry")
 
 	expected := `# HELP shelly_device_online 1 if the device is online (answers discovery sweeps), 0 otherwise
 # TYPE shelly_device_online gauge
@@ -255,6 +258,135 @@ shelly_device_online{appliance="",mac="AABBCC999999",name="on-device-name",room=
 	}
 }
 
+// countingReader counts the Get calls that reach the wrapped reader and records
+// whether the last one had a deadline. A non-nil err is returned by every Get.
+type countingReader struct {
+	client.Reader
+	gets        int
+	hasDeadline bool
+	err         error
+}
+
+func (r *countingReader) Get(
+	ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption,
+) error {
+	r.gets++
+	_, r.hasDeadline = ctx.Deadline()
+	if r.err != nil {
+		return r.err
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// TestDeviceCollector_RegistryReadOncePerScrape verifies that one Collect makes
+// one registry read for several devices, and makes it through the registry
+// reader: the device reader serves the list only.
+func TestDeviceCollector_RegistryReadOncePerScrape(t *testing.T) {
+	registry := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "shelly-registry", Namespace: testNamespace},
+		Data: map[string]string{
+			"aabbcc005500": `{"name":"Lamp","room":"Office","type":"lamp"}`,
+			"aabbcc005501": `{"name":"Heater","room":"Garage","type":"heater"}`,
+		},
+	}
+	devices := &countingReader{Reader: fake.NewClientBuilder().
+		WithScheme(newScheme()).
+		WithStatusSubresource(&shellyv1alpha1.ShellyDevice{}).
+		WithObjects(
+			makeDevice("aabbcc005500", "AABBCC005500", "", true, metav1.ConditionTrue, ""),
+			makeDevice("aabbcc005501", "AABBCC005501", "", true, metav1.ConditionTrue, ""),
+			makeDevice("aabbcc005502", "AABBCC005502", "fan", true, metav1.ConditionTrue, ""),
+		).
+		Build()}
+	registryReader := &countingReader{Reader: fake.NewClientBuilder().
+		WithScheme(newScheme()).
+		WithObjects(registry).
+		Build()}
+
+	col := metrics.NewDeviceCollector(devices, registryReader, testNamespace, "shelly-registry")
+
+	ch := make(chan prometheus.Metric, 100)
+	col.Collect(ch)
+	if len(ch) == 0 {
+		t.Fatal("Collect emitted no samples")
+	}
+	if registryReader.gets != 1 {
+		t.Errorf("registry reader: want 1 Get per Collect, got %d", registryReader.gets)
+	}
+	if !registryReader.hasDeadline {
+		t.Error("registry reader: want a Get with a deadline")
+	}
+	if devices.gets != 0 {
+		t.Errorf("device reader: want no Get, got %d", devices.gets)
+	}
+
+	expected := `# HELP shelly_device_online 1 if the device is online (answers discovery sweeps), 0 otherwise
+# TYPE shelly_device_online gauge
+shelly_device_online{appliance="lamp",mac="AABBCC005500",name="Lamp",room="Office"} 1
+shelly_device_online{appliance="heater",mac="AABBCC005501",name="Heater",room="Garage"} 1
+shelly_device_online{appliance="",mac="AABBCC005502",name="fan",room=""} 1
+`
+	if err := testutil.CollectAndCompare(col, strings.NewReader(expected), "shelly_device_online"); err != nil {
+		t.Errorf("registry labels mismatch:\n%v", err)
+	}
+}
+
+// TestDeviceCollector_RegistryFallback verifies that a registry that is missing
+// or cannot be read, and an entry that cannot be parsed, leave the scrape
+// intact: name falls back to the on-device name, then the object name, and
+// room/appliance are empty.
+func TestDeviceCollector_RegistryFallback(t *testing.T) {
+	malformed := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "shelly-registry", Namespace: testNamespace},
+		Data: map[string]string{
+			"aabbcc006600": `{"name":`,
+			"aabbcc006601": `{"name":"Heater","room":"Garage","type":"heater"}`,
+		},
+	}
+	const header = `# HELP shelly_device_online 1 if the device is online (answers discovery sweeps), 0 otherwise
+# TYPE shelly_device_online gauge
+`
+	const fallback = header + `shelly_device_online{appliance="",mac="AABBCC006600",name="on-device-name",room=""} 1
+shelly_device_online{appliance="",mac="AABBCC006601",name="aabbcc006601",room=""} 1
+`
+	// A malformed entry costs its own device the labels, not the others.
+	const otherEntryKept = header + `shelly_device_online{appliance="",mac="AABBCC006600",name="on-device-name",room=""} 1
+shelly_device_online{appliance="heater",mac="AABBCC006601",name="Heater",room="Garage"} 1
+`
+	tests := []struct {
+		name     string
+		objects  []client.Object
+		readErr  error
+		expected string
+	}{
+		{name: "missing ConfigMap", expected: fallback},
+		{name: "read error", objects: []client.Object{malformed}, readErr: errors.New("boom"), expected: fallback},
+		{name: "malformed entry", objects: []client.Object{malformed}, expected: otherEntryKept},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			devices := fake.NewClientBuilder().
+				WithScheme(newScheme()).
+				WithStatusSubresource(&shellyv1alpha1.ShellyDevice{}).
+				WithObjects(
+					makeDevice("aabbcc006600", "AABBCC006600", "on-device-name", true, metav1.ConditionTrue, ""),
+					makeDevice("aabbcc006601", "AABBCC006601", "", true, metav1.ConditionTrue, ""),
+				).
+				Build()
+			registryReader := &countingReader{
+				Reader: fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(tt.objects...).Build(),
+				err:    tt.readErr,
+			}
+
+			col := metrics.NewDeviceCollector(devices, registryReader, testNamespace, "shelly-registry")
+
+			if err := testutil.CollectAndCompare(col, strings.NewReader(tt.expected), "shelly_device_online"); err != nil {
+				t.Errorf("fallback labels mismatch:\n%v", err)
+			}
+		})
+	}
+}
+
 // TestDeviceCollector_EmptyNamespace verifies zero samples when no devices exist.
 func TestDeviceCollector_EmptyNamespace(t *testing.T) {
 	s := newScheme()
@@ -262,7 +394,7 @@ func TestDeviceCollector_EmptyNamespace(t *testing.T) {
 		WithScheme(s).
 		Build()
 
-	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "")
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "")
 
 	for _, name := range []string{"shelly_device_online", "shelly_device_in_sync", "shelly_device_update_available"} {
 		count := testutil.CollectAndCount(col, name)
@@ -284,7 +416,7 @@ func TestDeviceCollector_AllThreeMetrics(t *testing.T) {
 		WithObjects(dev).
 		Build()
 
-	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "")
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "")
 
 	expected := `# HELP shelly_device_in_sync 1 if the device InSync condition is True, 0 otherwise
 # TYPE shelly_device_in_sync gauge
@@ -314,7 +446,7 @@ func TestDeviceCollector_MACFallback(t *testing.T) {
 		WithObjects(dev).
 		Build()
 
-	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "")
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "")
 
 	expected := `# HELP shelly_device_online 1 if the device is online (answers discovery sweeps), 0 otherwise
 # TYPE shelly_device_online gauge
@@ -339,7 +471,7 @@ func TestDeviceCollector_RestartRequired(t *testing.T) {
 		WithStatusSubresource(&shellyv1alpha1.ShellyDevice{}).
 		WithObjects(pending, clean).
 		Build()
-	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "")
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "")
 
 	expected := `# HELP shelly_device_restart_required 1 if the device reports a setting that needs a restart to take effect, 0 otherwise
 # TYPE shelly_device_restart_required gauge
@@ -378,7 +510,7 @@ func TestDeviceCollector_FirmwareUpdateRefused(t *testing.T) {
 		WithStatusSubresource(&shellyv1alpha1.ShellyDevice{}).
 		WithObjects(refused, installed, accepted).
 		Build()
-	col := metrics.NewDeviceCollector(fakeClient, testNamespace, "")
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "")
 
 	expected := `# HELP shelly_device_firmware_update_refused 1 if the operator's last Shelly.Update was refused and that version is still pending, 0 otherwise
 # TYPE shelly_device_firmware_update_refused gauge

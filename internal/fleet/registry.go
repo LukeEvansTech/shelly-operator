@@ -33,24 +33,48 @@ type RegistryEntry struct {
 // A missing ConfigMap is treated as empty (returns zero, no error). Any other
 // read error or JSON parse error is returned so a transient failure cannot
 // masquerade as "no entry".
+//
+// Each call reads the ConfigMap once. A caller that looks up many devices
+// reads it with ReadRegistry and uses Registry.Entry for each device.
 func ResolveRegistry(ctx context.Context, reader client.Reader, dev *shellyv1alpha1.ShellyDevice, registryName string) (RegistryEntry, error) {
+	registry, err := ReadRegistry(ctx, reader, dev.Namespace, registryName)
+	if err != nil {
+		return RegistryEntry{}, err
+	}
+	return registry.Entry(dev.Name)
+}
+
+// Registry is the content of the registry ConfigMap: one JSON document per
+// device object name. The nil Registry has no entries.
+type Registry map[string]string
+
+// ReadRegistry reads the registry ConfigMap once. registryName "" disables
+// the registry, and a missing ConfigMap is treated as empty (both return nil,
+// no error). Any other read error is returned.
+func ReadRegistry(ctx context.Context, reader client.Reader, namespace, registryName string) (Registry, error) {
 	if registryName == "" || reader == nil {
-		return RegistryEntry{}, nil
+		return nil, nil
 	}
 	var cm corev1.ConfigMap
-	if err := reader.Get(ctx, types.NamespacedName{Namespace: dev.Namespace, Name: registryName}, &cm); err != nil {
+	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: registryName}, &cm); err != nil {
 		if apierrors.IsNotFound(err) {
-			return RegistryEntry{}, nil
+			return nil, nil
 		}
-		return RegistryEntry{}, fmt.Errorf("reading registry %s/%s: %w", dev.Namespace, registryName, err)
+		return nil, fmt.Errorf("reading registry %s/%s: %w", namespace, registryName, err)
 	}
-	raw, ok := cm.Data[dev.Name]
-	if !ok || raw == "" {
+	return cm.Data, nil
+}
+
+// Entry parses the entry of the device object called name. A device without
+// an entry gets the zero RegistryEntry and no error.
+func (r Registry) Entry(name string) (RegistryEntry, error) {
+	raw := r[name]
+	if raw == "" {
 		return RegistryEntry{}, nil
 	}
 	var entry RegistryEntry
 	if err := json.Unmarshal([]byte(raw), &entry); err != nil {
-		return RegistryEntry{}, fmt.Errorf("parsing registry entry for %s: %w", dev.Name, err)
+		return RegistryEntry{}, fmt.Errorf("parsing registry entry for %s: %w", name, err)
 	}
 	return entry, nil
 }

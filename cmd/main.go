@@ -231,8 +231,9 @@ func main() {
 	// Register fleet-health Prometheus metrics. The collector lists ShellyDevices
 	// on every scrape using the manager's cached client (started alongside the
 	// manager). This avoids stale series on device deletion and per-reconcile churn.
+	// The registry ConfigMap is read uncached, once per scrape.
 	ctrlmetrics.Registry.MustRegister(
-		metrics.NewDeviceCollector(mgr.GetClient(), deviceNamespace, registryName),
+		metrics.NewDeviceCollector(mgr.GetClient(), mgr.GetAPIReader(), deviceNamespace, registryName),
 	)
 
 	// +kubebuilder:scaffold:builder

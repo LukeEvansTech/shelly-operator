@@ -136,10 +136,9 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 		return fmt.Errorf("shelly: %s %s: %w", method, c.host, &StatusError{Status: resp.Status, Body: string(body)})
 	}
 	var rr rpcResponse
-	if err := json.NewDecoder(resp.Body).Decode(&rr); err != nil {
+	if err := decodeReply(resp.Body, maxRPCReplyBytes, &rr); err != nil {
 		return fmt.Errorf("shelly: %s %s: decode: %w", method, c.host, err)
 	}
-	_, _ = io.Copy(io.Discard, resp.Body) // drain so the connection returns to the pool
 	if rr.Error != nil {
 		return fmt.Errorf("shelly: %s %s: %w", method, c.host, rr.Error)
 	}
@@ -163,7 +162,7 @@ func (c *Client) postRetrying(ctx context.Context, payload []byte) (*http.Respon
 		if err != nil || resp.StatusCode != http.StatusTooManyRequests || attempt >= tooManyRequestsRetries {
 			return resp, err
 		}
-		_, _ = io.Copy(io.Discard, resp.Body)
+		drain(resp.Body)
 		_ = resp.Body.Close()
 		select {
 		case <-ctx.Done():
@@ -184,7 +183,7 @@ func (c *Client) post(ctx context.Context, payload []byte) (*http.Response, erro
 		return resp, nil
 	}
 	challenge := resp.Header.Get("WWW-Authenticate")
-	_, _ = io.Copy(io.Discard, resp.Body) // drain so the retry reuses the connection
+	drain(resp.Body)
 	_ = resp.Body.Close()
 	if err := c.setChallenge(challenge); err != nil {
 		return nil, err

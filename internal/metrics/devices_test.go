@@ -332,7 +332,7 @@ shelly_device_online{appliance="",mac="AABBCC005502",name="fan",room=""} 1
 }
 
 // TestDeviceCollector_RegistryFallback verifies that a registry that is missing
-// or cannot be read, and an entry that cannot be parsed, leave the scrape
+// or was never read, and an entry that cannot be parsed, leave the scrape
 // intact: name falls back to the on-device name, then the object name, and
 // room/appliance are empty.
 func TestDeviceCollector_RegistryFallback(t *testing.T) {
@@ -360,7 +360,7 @@ shelly_device_online{appliance="heater",mac="AABBCC006601",name="Heater",room="G
 		expected string
 	}{
 		{name: "missing ConfigMap", expected: fallback},
-		{name: "read error", objects: []client.Object{malformed}, readErr: errors.New("boom"), expected: fallback},
+		{name: "read error before the first read", objects: []client.Object{malformed}, readErr: errors.New("boom"), expected: fallback},
 		{name: "malformed entry", objects: []client.Object{malformed}, expected: otherEntryKept},
 	}
 	for _, tt := range tests {
@@ -385,6 +385,54 @@ shelly_device_online{appliance="heater",mac="AABBCC006601",name="Heater",room="G
 			}
 		})
 	}
+}
+
+// TestDeviceCollector_RegistryKept verifies what follows a successful registry
+// read: a read error keeps the labels of that read, and a deleted ConfigMap
+// drops them for good, also when a later read fails.
+func TestDeviceCollector_RegistryKept(t *testing.T) {
+	const header = `# HELP shelly_device_online 1 if the device is online (answers discovery sweeps), 0 otherwise
+# TYPE shelly_device_online gauge
+`
+	const fromRegistry = header + `shelly_device_online{appliance="lamp",mac="AABBCC007700",name="Lamp",room="Office"} 1
+`
+	const fallback = header + `shelly_device_online{appliance="",mac="AABBCC007700",name="on-device-name",room=""} 1
+`
+	registry := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "shelly-registry", Namespace: testNamespace},
+		Data:       map[string]string{"aabbcc007700": `{"name":"Lamp","room":"Office","type":"lamp"}`},
+	}
+	devices := fake.NewClientBuilder().
+		WithScheme(newScheme()).
+		WithStatusSubresource(&shellyv1alpha1.ShellyDevice{}).
+		WithObjects(makeDevice("aabbcc007700", "AABBCC007700", "on-device-name", true, metav1.ConditionTrue, "")).
+		Build()
+	registryClient := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(registry).Build()
+	registryReader := &countingReader{Reader: registryClient}
+
+	col := metrics.NewDeviceCollector(devices, registryReader, testNamespace, "shelly-registry")
+
+	// The steps share one collector, so their order matters.
+	scrape := func(step, expected string) {
+		t.Helper()
+		if err := testutil.CollectAndCompare(col, strings.NewReader(expected), "shelly_device_online"); err != nil {
+			t.Errorf("%s: labels mismatch:\n%v", step, err)
+		}
+	}
+
+	scrape("successful read", fromRegistry)
+
+	registryReader.err = errors.New("boom")
+	scrape("read error after a successful read", fromRegistry)
+
+	registryReader.err = nil
+	if err := registryClient.Delete(context.Background(), registry); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	scrape("ConfigMap deleted", fallback)
+
+	registryReader.err = errors.New("boom")
+	scrape("read error after the ConfigMap was deleted", fallback)
 }
 
 // TestDeviceCollector_EmptyNamespace verifies zero samples when no devices exist.

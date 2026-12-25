@@ -20,6 +20,7 @@ package metrics
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -32,7 +33,7 @@ import (
 
 // registryReadTimeout bounds the registry read of one scrape. It stays below
 // Prometheus' default scrape timeout of 10s, so a slow API server costs the
-// registry labels and not the whole scrape.
+// scrape a fresh registry and not its samples.
 const registryReadTimeout = 5 * time.Second
 
 // deviceLabels identify a device on every series.
@@ -101,6 +102,12 @@ type DeviceCollector struct {
 	registryReader client.Reader
 	namespace      string
 	registryName   string
+
+	// mu guards lastRegistry: scrapes can run concurrently.
+	mu sync.Mutex
+	// lastRegistry is the result of the last successful registry read. It
+	// keeps the labels stable while the registry cannot be read.
+	lastRegistry fleet.Registry
 }
 
 // NewDeviceCollector returns a DeviceCollector that lists devices from reader
@@ -176,17 +183,23 @@ func updateRefused(dev *shellyv1alpha1.ShellyDevice) bool {
 	return a != nil && a.Refused && a.Target != "" && a.Target == dev.Status.AvailableFirmware
 }
 
-// readRegistry returns the registry entries for one scrape. A read error
-// degrades gracefully to an empty registry rather than failing the scrape.
+// readRegistry returns the registry entries for one scrape. When the read
+// fails it returns the last registry that was read, which is empty before the
+// first successful read, rather than failing the scrape. A missing ConfigMap is
+// a successful read of an empty registry, so it replaces the kept one.
 func (c *DeviceCollector) readRegistry(ctx context.Context) fleet.Registry {
 	ctx, cancel := context.WithTimeout(ctx, registryReadTimeout)
 	defer cancel()
 
+	// Read outside the lock so a slow read does not hold up other scrapes.
 	registry, err := fleet.ReadRegistry(ctx, c.registryReader, c.namespace, c.registryName)
-	if err != nil {
-		return nil
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil {
+		c.lastRegistry = registry
 	}
-	return registry
+	return c.lastRegistry
 }
 
 // labelValues returns the mac, name, room and appliance label values for a

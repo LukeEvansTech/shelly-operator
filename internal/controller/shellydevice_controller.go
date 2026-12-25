@@ -43,7 +43,8 @@ import (
 // ShellyDeviceReconciler matches each ShellyDevice to a ShellyProfile,
 // reports drift on the InSync condition, and (for enforce-mode profiles)
 // corrects it by writing drifted sections to the device, safest-first
-// with auth second-to-last and wifi dead last.
+// with auth second-to-last and wifi dead last. It does so only for devices
+// a user has approved (see fleet.Approved).
 type ShellyDeviceReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
@@ -107,6 +108,17 @@ func (r *ShellyDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonOffline,
 			"device offline; skipping drift check", nil, dev.Status.MatchedProfile)
 	}
+	if !fleet.Approved(&dev) {
+		msg := "device not approved; set spec.approval to its status.deviceID and status.address"
+		if dev.Spec.Approval != nil {
+			msg = "status.deviceID or status.address differs from spec.approval; check the device and update spec.approval"
+		}
+		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonPendingApproval,
+			msg, nil, dev.Status.MatchedProfile)
+	}
+	// Every patch below refreshes dev from the API server, where discovery
+	// may have recorded a new address. Keep to the approved one all cycle.
+	addr := dev.Status.Address
 	// An update the operator started is still installing: send the device
 	// nothing -- no config write, no reboot -- until it settles.
 	if inFlight, wait := updateInFlight(&dev, time.Now()); inFlight {
@@ -156,7 +168,7 @@ func (r *ShellyDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			err.Error(), nil, profile.Name)
 	}
 
-	c := r.deviceClient(dev.Status.Address, password)
+	c := r.deviceClient(addr, password)
 	actual, err := c.GetConfig(ctx)
 	if err != nil {
 		reason := shellyv1alpha1.ReasonConfigFetchFailed
@@ -210,7 +222,7 @@ func (r *ShellyDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		var enforceResult ctrl.Result
 		var enforceErr error
 		var done bool
-		findings, enforceResult, enforceErr, done = r.runEnforce(ctx, c, &dev, profile, desired, desiredName, password, wifiPw, findings, warns)
+		findings, enforceResult, enforceErr, done = r.runEnforce(ctx, c, &dev, addr, profile, desired, desiredName, password, wifiPw, findings, warns)
 		if done {
 			return enforceResult, enforceErr
 		}
@@ -274,7 +286,7 @@ func appendAuthFinding(profile *shellyv1alpha1.ShellyProfile, fs []drift.Finding
 // enforcement completed normally and the caller should continue with the
 // (possibly updated) findings.
 func (r *ShellyDeviceReconciler) runEnforce(
-	ctx context.Context, c *shelly.Client, dev *shellyv1alpha1.ShellyDevice,
+	ctx context.Context, c *shelly.Client, dev *shellyv1alpha1.ShellyDevice, addr string,
 	profile *shellyv1alpha1.ShellyProfile, desired map[string]map[string]any,
 	desiredName, password string, wifiPw fleet.WifiPasswords, findings []drift.Finding, warns []string,
 ) ([]drift.Finding, ctrl.Result, error, bool) {
@@ -296,14 +308,14 @@ func (r *ShellyDeviceReconciler) runEnforce(
 	var applyErr error
 	var applied []string
 	var authNow bool
-	findings, applied, authNow, applyErr = r.enforceAndRecheck(ctx, c, dev, profile, desired, desiredName, password, wifiPw, findings, dev.Status.AuthEnabled)
+	findings, applied, authNow, applyErr = r.enforceAndRecheck(ctx, c, dev, addr, profile, desired, desiredName, password, wifiPw, findings, dev.Status.AuthEnabled)
 	if applyErr != nil {
 		if _, ok := errors.AsType[*recheckError](applyErr); ok {
 			// A recheck failure right after a wifi write is the expected
 			// migration outcome (the device moved networks), not an error.
 			if slices.Contains(applied, sectionWifi) {
 				res, err := r.finish(ctx, dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonWifiApplied,
-					withWarnings(fmt.Sprintf("wifi configuration applied; device no longer reachable at %s -- it may have moved networks; discovery will update the address when it reappears (ensure --discovery-cidrs covers the new subnet)", dev.Status.Address), warns), nil, profile.Name)
+					withWarnings(fmt.Sprintf("wifi configuration applied; device no longer reachable at %s -- it may have moved networks; discovery will update the address when it reappears (ensure --discovery-cidrs covers the new subnet), then approve the new address", addr), warns), nil, profile.Name)
 				return findings, res, err, true
 			}
 			res, err := r.finish(ctx, dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
@@ -338,11 +350,11 @@ func (r *ShellyDeviceReconciler) runEnforce(
 // findings, the sections that were written, the fresh auth-enabled state,
 // and any apply/recheck error.
 func (r *ShellyDeviceReconciler) enforceAndRecheck(
-	ctx context.Context, c *shelly.Client, dev *shellyv1alpha1.ShellyDevice,
+	ctx context.Context, c *shelly.Client, dev *shellyv1alpha1.ShellyDevice, addr string,
 	profile *shellyv1alpha1.ShellyProfile, desired map[string]map[string]any,
 	desiredName, password string, wifiPw fleet.WifiPasswords, findings []drift.Finding, authNow bool,
 ) ([]drift.Finding, []string, bool, error) {
-	res, applyErr := r.applyFindings(ctx, c, dev, desired, findings, authEnableOf(profile), firmwareEnableOf(profile), password, wifiPw, profile)
+	res, applyErr := r.applyFindings(ctx, c, addr, desired, findings, authEnableOf(profile), firmwareEnableOf(profile), password, wifiPw, profile)
 	if len(res.applied) > 0 && r.Recorder != nil {
 		r.Recorder.Event(dev, corev1.EventTypeNormal, "DriftCorrected",
 			fmt.Sprintf("applied sections: %s", strings.Join(res.applied, ", ")))
@@ -362,7 +374,7 @@ func (r *ShellyDeviceReconciler) enforceAndRecheck(
 			}
 		}
 	}
-	c = r.deviceClient(dev.Status.Address, password)
+	c = r.deviceClient(addr, password)
 	actual, err := c.GetConfig(ctx)
 	if err != nil {
 		return nil, res.applied, authNow, &recheckError{err: fmt.Errorf("re-checking after enforcement: %w", err)}
@@ -751,6 +763,7 @@ func (r *ShellyDeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			// refreshes from the sweeper must not re-trigger reconciles.
 			return oldDev.Status.Online != newDev.Status.Online ||
 				oldDev.Status.Address != newDev.Status.Address ||
+				oldDev.Status.DeviceID != newDev.Status.DeviceID ||
 				oldDev.Status.AuthEnabled != newDev.Status.AuthEnabled ||
 				// A new firmware version is how an operator-started update
 				// ends; reconcile at once instead of waiting out the settle.

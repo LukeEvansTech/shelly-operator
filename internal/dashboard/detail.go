@@ -70,8 +70,8 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	view.Name = name
 
-	// Live diff only when reachable and governed by a profile.
-	if dev.Status.Online && dev.Status.Address != "" && profile != nil {
+	// Live diff only when reachable, approved and governed by a profile.
+	if dev.Status.Online && fleet.Approved(&dev) && profile != nil {
 		password, pwErr := fleet.ResolvePassword(ctx, s.Reader, dev.Namespace, profile.Spec.Config.Auth)
 		if pwErr != nil {
 			view.Message = appendMsg(view.Message, diagnostic("Password secret unavailable.", pwErr))

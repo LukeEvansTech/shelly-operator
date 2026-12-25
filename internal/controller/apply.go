@@ -32,10 +32,11 @@ type applyResult struct {
 // stops at the first failure and returns what was applied so far; callers
 // surface the error on the InSync condition. The auth pseudo-section is
 // special-cased to Shelly.SetAuth and needs the device id (fetched via
-// probe) plus the resolved password. The wifi section is special-cased to
-// inject the resolved network passwords via wifiPayload before the write.
+// a probe of addr, c's address) plus the resolved password. The wifi
+// section is special-cased to inject the resolved network passwords via
+// wifiPayload before the write.
 // The firmware pseudo-section is special-cased to applyFirmware (schedule-job writes).
-func (r *ShellyDeviceReconciler) applyFindings(ctx context.Context, c *shelly.Client, dev *shellyv1alpha1.ShellyDevice,
+func (r *ShellyDeviceReconciler) applyFindings(ctx context.Context, c *shelly.Client, addr string,
 	desired map[string]map[string]any, findings []drift.Finding, authEnable, fwEnable *bool, password string, wifiPw fleet.WifiPasswords, profile *shellyv1alpha1.ShellyProfile) (applyResult, error) {
 
 	var res applyResult
@@ -46,7 +47,7 @@ func (r *ShellyDeviceReconciler) applyFindings(ctx context.Context, c *shelly.Cl
 			if targetOn && password == "" {
 				return res, fmt.Errorf("auth: no password available (set spec.config.auth.passwordSecretRef)")
 			}
-			info, err := shelly.Probe(ctx, r.rpcHTTPClient(), dev.Status.Address)
+			info, err := shelly.Probe(ctx, r.rpcHTTPClient(), addr)
 			if err != nil {
 				return res, fmt.Errorf("auth: probing for device id: %w", err)
 			}

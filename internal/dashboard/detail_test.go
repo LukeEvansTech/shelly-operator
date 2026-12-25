@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly/shellytest"
@@ -56,6 +57,34 @@ func TestDeviceDetailShowsDiffAndRedactsSecrets(t *testing.T) {
 	}
 	if !strings.Contains(body, redacted) {
 		t.Error("expected redaction marker")
+	}
+}
+
+func TestDeviceDetailPendingApprovalSkipsRPC(t *testing.T) {
+	ctx := context.Background()
+	ns := newNamespace(t)
+	fake := &shellytest.Device{ID: "dev65", MAC: "AABBCCDDEE65", Gen: 2}
+	srv := shellytest.New(fake)
+	defer srv.Close()
+	createDashDevice(t, ns, "AABBCCDDEE65", hostOf(srv.URL), true, "plugs", nil)
+	createDashProfile(t, ns, shellyv1alpha1.ProfileConfig{
+		System: &shellyv1alpha1.SystemSection{EcoMode: new(true)},
+	})
+	var dev shellyv1alpha1.ShellyDevice
+	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "aabbccddee65"}, &dev); err != nil {
+		t.Fatal(err)
+	}
+	dev.Spec.Approval = nil
+	if err := k8sClient.Update(ctx, &dev); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _ := get(t, newServer(ns), "/device/aabbccddee65")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	if calls := fake.RecordedCalls(); len(calls) != 0 {
+		t.Errorf("a device awaiting approval got %d calls (first: %s), want 0", len(calls), calls[0].Method)
 	}
 }
 

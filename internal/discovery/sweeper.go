@@ -8,6 +8,8 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
 )
 
 // +kubebuilder:rbac:groups=shelly.thirdimpact.io,resources=shellydevices,verbs=get;list;watch;create;update;patch
@@ -76,7 +78,7 @@ func (s *Sweeper) init() error {
 		s.OfflineAfter = time.Second
 	}
 	if s.hc == nil {
-		s.hc = &http.Client{Timeout: s.ProbeTimeout}
+		s.hc = shelly.NewHTTPClient(s.ProbeTimeout)
 	}
 	if s.targets == nil {
 		hosts, err := ExpandCIDRs(s.CIDRs)

@@ -417,7 +417,7 @@ func (r *ShellyDeviceReconciler) finish(ctx context.Context, dev *shellyv1alpha1
 // rpcHTTPClient bounds all device HTTP, including probes. r.HTTP may be
 // nil in production wiring; falling back to http.DefaultClient would mean
 // an unbounded read against flaky IoT hardware can wedge a worker.
-var defaultRPCHTTP = &http.Client{Timeout: 10 * time.Second}
+var defaultRPCHTTP = shelly.NewHTTPClient(10 * time.Second)
 
 func (r *ShellyDeviceReconciler) rpcHTTPClient() *http.Client {
 	if r.HTTP != nil {

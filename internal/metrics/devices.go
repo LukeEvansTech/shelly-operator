@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -35,6 +36,10 @@ import (
 // Prometheus' default scrape timeout of 10s, so a slow API server costs the
 // scrape a fresh registry and not its samples.
 const registryReadTimeout = 5 * time.Second
+
+// maxReportedNameLength is the longest self-reported device name that is used
+// as a label value, in characters. A longer one is shortened.
+const maxReportedNameLength = 64
 
 // deviceLabels identify a device on every series.
 var deviceLabels = []string{"mac", "name", "room", "appliance"}
@@ -207,9 +212,10 @@ func (c *DeviceCollector) readRegistry(ctx context.Context) fleet.Registry {
 //
 //	mac:       status.MAC if set, otherwise the object name (lowercased MAC).
 //	name:      spec.displayName, else the registry name, else the on-device
-//	           name (status.DeviceName), else the object name. Resolving from
-//	           the registry means offline/never-named devices still get a
-//	           friendly name -- which is exactly when alerts need it.
+//	           name (status.DeviceName, its first 64 characters), else the
+//	           object name. Resolving from the registry means
+//	           offline/never-named devices still get a friendly name -- which
+//	           is exactly when alerts need it.
 //	room:      the registry entry's room (unsanitized, e.g. "Master Bedroom").
 //	appliance: the registry entry's type (e.g. "sonos"). Both "" when unset.
 //
@@ -231,13 +237,21 @@ func labelValues(dev *shellyv1alpha1.ShellyDevice, registry fleet.Registry) (mac
 		name = entry.Name
 	}
 	if name == "" {
-		name = dev.Status.DeviceName
+		name = shortenName(dev.Status.DeviceName)
 	}
 	if name == "" {
 		name = dev.Name
 	}
 
 	return mac, name, entry.Room, entry.Type
+}
+
+// shortenName returns the first maxReportedNameLength characters of name.
+func shortenName(name string) string {
+	if utf8.RuneCountInString(name) <= maxReportedNameLength {
+		return name
+	}
+	return string([]rune(name)[:maxReportedNameLength])
 }
 
 // boolToFloat converts a bool to a Prometheus gauge value.

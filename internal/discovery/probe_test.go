@@ -77,3 +77,73 @@ func TestProbeAllDoesNotChallengeAuthedDevice(t *testing.T) {
 			"sweeper cannot use and cannot reuse, exhausting firmware 2.0.0's buffer)", got)
 	}
 }
+
+// Only an answer with a MAC of 12 hex digits and an id of a sensible length is
+// a device.
+func TestProbeAllRefusesUnusableIdentity(t *testing.T) {
+	cases := []struct {
+		name, id, mac string
+		want          int
+	}{
+		{"plain MAC", "dev", "AABBCCDDEE05", 1},
+		{"lower case", "dev", "aabbccddee05", 1},
+		{"colons", "dev", "AA:BB:CC:DD:EE:05", 1},
+		{"hyphens", "dev", "AA-BB-CC-DD-EE-05", 1},
+		{"no id", "", "AABBCCDDEE05", 1},
+		{"longest id", strings.Repeat("d", maxDeviceIDLength), "AABBCCDDEE05", 1},
+		{"id too long", strings.Repeat("d", maxDeviceIDLength+1), "AABBCCDDEE05", 0},
+		{"no MAC", "dev", "", 0},
+		{"11 digits", "dev", "AABBCCDDEE0", 0},
+		{"13 digits", "dev", "AABBCCDDEE055", 0},
+		{"not hex", "dev", "AABBCCDDEE0G", 0},
+		{"not hex in the middle", "dev", "AABBC.DDEE05", 0},
+		{"other separator", "dev", "AABB.CCDD.EE05", 0},
+		{"too many separators", "dev", "AABBCCDDEE05::::::", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			srv := shellytest.New(&shellytest.Device{ID: c.id, MAC: c.mac, Model: "SNPL-00112UK", App: "PlusPlugUK", Gen: 2})
+			defer srv.Close()
+
+			hc := &http.Client{Timeout: 5 * time.Second}
+			if found := probeAll(context.Background(), hc, []string{hostOf(srv.URL)}, 1); len(found) != c.want {
+				t.Errorf("found %d devices, want %d", len(found), c.want)
+			}
+		})
+	}
+}
+
+// Long display strings are shortened to a number of characters, not bytes,
+// and do not keep the device from being found.
+func TestProbeAllShortensDisplayStrings(t *testing.T) {
+	srv := shellytest.New(&shellytest.Device{
+		ID: "dev6", MAC: "AABBCCDDEE06", Gen: 2,
+		Model:    strings.Repeat("m", maxModelLength+1),
+		App:      strings.Repeat("a", maxAppLength+1),
+		Firmware: strings.Repeat("f", maxFirmwareLength+1),
+		Name:     strings.Repeat("é", maxNameLength+1),
+	})
+	defer srv.Close()
+
+	hc := &http.Client{Timeout: 5 * time.Second}
+	found := probeAll(context.Background(), hc, []string{hostOf(srv.URL)}, 1)
+	if len(found) != 1 {
+		t.Fatalf("found %d devices, want 1", len(found))
+	}
+	info := found[0].Info
+	if info.ID != "dev6" || info.MAC != "AABBCCDDEE06" {
+		t.Errorf("identity changed: id %q, MAC %q", info.ID, info.MAC)
+	}
+	if info.Model != strings.Repeat("m", maxModelLength) {
+		t.Errorf("model = %q", info.Model)
+	}
+	if info.App != strings.Repeat("a", maxAppLength) {
+		t.Errorf("app = %q", info.App)
+	}
+	if info.Firmware != strings.Repeat("f", maxFirmwareLength) {
+		t.Errorf("firmware = %q", info.Firmware)
+	}
+	if info.Name != strings.Repeat("é", maxNameLength) {
+		t.Errorf("name = %q", info.Name)
+	}
+}

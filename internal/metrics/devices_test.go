@@ -218,6 +218,33 @@ shelly_device_online{appliance="",mac="AABBCC003301",name="aabbcc003301",room=""
 	}
 }
 
+// TestDeviceCollector_LongNames verifies that the self-reported name is limited
+// to 64 characters (not bytes), and that a name set by a user is not.
+func TestDeviceCollector_LongNames(t *testing.T) {
+	reported := makeDevice("aabbcc003400", "AABBCC003400", strings.Repeat("é", 65), true, metav1.ConditionTrue, "")
+	atLimit := makeDevice("aabbcc003401", "AABBCC003401", strings.Repeat("b", 64), true, metav1.ConditionTrue, "")
+	override := makeDevice("aabbcc003402", "AABBCC003402", "plug", true, metav1.ConditionTrue, "")
+	override.Spec.DisplayName = strings.Repeat("c", 65)
+
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(newScheme()).
+		WithStatusSubresource(&shellyv1alpha1.ShellyDevice{}).
+		WithObjects(reported, atLimit, override).
+		Build()
+
+	col := metrics.NewDeviceCollector(fakeClient, fakeClient, testNamespace, "")
+
+	expected := `# HELP shelly_device_online 1 if the device is online (answers discovery sweeps), 0 otherwise
+# TYPE shelly_device_online gauge
+shelly_device_online{appliance="",mac="AABBCC003400",name="` + strings.Repeat("é", 64) + `",room=""} 1
+shelly_device_online{appliance="",mac="AABBCC003401",name="` + strings.Repeat("b", 64) + `",room=""} 1
+shelly_device_online{appliance="",mac="AABBCC003402",name="` + strings.Repeat("c", 65) + `",room=""} 1
+`
+	if err := testutil.CollectAndCompare(col, strings.NewReader(expected), "shelly_device_online"); err != nil {
+		t.Errorf("name label mismatch:\n%v", err)
+	}
+}
+
 // TestDeviceCollector_RegistryLabels verifies name/room/appliance resolve from
 // the device registry ConfigMap: the registry name wins over the on-device name,
 // spec.displayName wins over the registry, and a device with no registry entry

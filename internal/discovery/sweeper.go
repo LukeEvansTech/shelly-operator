@@ -3,14 +3,32 @@ package discovery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
+	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
 )
+
+// maxNewDevicesPerSweep is how many ShellyDevices one sweep may create. It is
+// more than the 254 hosts of a /24, so the first sweep of a home or
+// small-office network records every device. What is left over waits for the
+// next sweep.
+const maxNewDevicesPerSweep = 256
+
+// maxDevices is how many ShellyDevices may exist before discovery stops
+// creating them. It is four full /24 networks of nothing but Shelly devices, a
+// quarter of what one sweep can probe (maxSweepHosts). Devices that already
+// have an object are updated whatever their number.
+const maxDevices = 1024
 
 // +kubebuilder:rbac:groups=shelly.thirdimpact.io,resources=shellydevices,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=shelly.thirdimpact.io,resources=shellydevices/status,verbs=get;update;patch
@@ -29,6 +47,11 @@ type Sweeper struct {
 	ProbeTimeout time.Duration // per-probe HTTP timeout; default 3s
 	Concurrency  int           // concurrent probes; default 32
 	OfflineAfter time.Duration // mark offline when unseen this long; default 3*Interval
+
+	// Limits on created objects; init sets maxNewDevicesPerSweep and
+	// maxDevices. Tests set smaller ones.
+	newPerSweep int
+	total       int
 
 	hc *http.Client
 	// targets is computed once at first use; changing CIDRs requires a restart (flag-driven config restarts the pod anyway).
@@ -77,6 +100,12 @@ func (s *Sweeper) init() error {
 		// would let a sweep mark devices it just refreshed offline.
 		s.OfflineAfter = time.Second
 	}
+	if s.newPerSweep <= 0 {
+		s.newPerSweep = maxNewDevicesPerSweep
+	}
+	if s.total <= 0 {
+		s.total = maxDevices
+	}
 	if s.hc == nil {
 		s.hc = shelly.NewHTTPClient(s.ProbeTimeout)
 	}
@@ -85,14 +114,20 @@ func (s *Sweeper) init() error {
 		if err != nil {
 			return err
 		}
-		s.targets = append(hosts, s.ExtraHosts...)
+		// CIDRs may overlap. Probe each address once, so that two answers
+		// always come from two addresses.
+		targets := slices.Concat(hosts, s.ExtraHosts)
+		slices.Sort(targets)
+		s.targets = slices.Compact(targets)
 	}
 	return nil
 }
 
 // RunOnce performs a single sweep: probe all targets, upsert answers,
-// mark long-unseen devices offline. Per-device errors are joined, not
-// fatal -- one bad device must not stop the sweep.
+// mark devices offline that lost their address to another device or were not
+// seen for long. Per-device errors are joined, not fatal -- one bad device
+// must not stop the sweep. A MAC that several hosts report and a limit on new
+// objects that was reached are errors too, so Start logs them.
 // Not safe to call concurrently with Start.
 func (s *Sweeper) RunOnce(ctx context.Context) error {
 	if err := s.init(); err != nil {
@@ -104,13 +139,149 @@ func (s *Sweeper) RunOnce(ctx context.Context) error {
 		return ctx.Err() // shutting down: don't upsert partial results
 	}
 	var errs []error
-	for _, f := range found {
-		if err := applyDevice(ctx, s.Client, s.Namespace, now, f); err != nil {
-			errs = append(errs, err)
-		}
+	if err := s.record(ctx, now, found); err != nil {
+		errs = append(errs, err)
 	}
 	if err := markStale(ctx, s.Client, s.Namespace, now.Add(-s.OfflineAfter)); err != nil {
 		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// record writes the answers of one sweep to the ShellyDevice objects. The
+// result does not depend on the order of found, which is the order in which
+// the probes completed.
+func (s *Sweeper) record(ctx context.Context, now time.Time, found []Found) error {
+	// The limit is far above maxDevices, so it cuts the list short only in a
+	// namespace that no longer gets new objects anyway.
+	var known shellyv1alpha1.ShellyDeviceList
+	if err := s.Client.List(ctx, &known, client.InNamespace(s.Namespace), client.Limit(maxSweepHosts)); err != nil {
+		return fmt.Errorf("discovery: list devices: %w", err)
+	}
+
+	var errs []error
+	var created, overSweep, overTotal int
+	updated := make(map[string]string, len(found)) // object name -> address
+	names, claims := groupByDevice(found)
+	for _, name := range names {
+		var dev shellyv1alpha1.ShellyDevice
+		err := s.Client.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: name}, &dev)
+		if client.IgnoreNotFound(err) != nil {
+			errs = append(errs, fmt.Errorf("discovery: get %s: %w", name, err))
+			continue
+		}
+		isNew := err != nil
+
+		f, err := settle(name, dev.Status.Address, claims[name])
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if f == nil {
+			continue
+		}
+		if isNew {
+			if len(known.Items)+created >= s.total {
+				overTotal++
+				continue
+			}
+			if created >= s.newPerSweep {
+				overSweep++
+				continue
+			}
+			created++
+		}
+		if err := applyDevice(ctx, s.Client, s.Namespace, now, *f); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		updated[name] = f.Host
+	}
+	if overTotal > 0 {
+		errs = append(errs, fmt.Errorf(
+			"discovery: limit of %d devices reached: %d new devices not recorded", s.total, overTotal))
+	}
+	if overSweep > 0 {
+		errs = append(errs, fmt.Errorf(
+			"discovery: limit of %d new devices per sweep reached: %d left for the next sweep", s.newPerSweep, overSweep))
+	}
+	if err := markDisplaced(ctx, s.Client, known.Items, updated); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// groupByDevice groups found by the object name of the reported MAC. The
+// names are in the order of their first address, and the answers for one name
+// are in address order. It sorts found.
+func groupByDevice(found []Found) ([]string, map[string][]Found) {
+	slices.SortFunc(found, func(a, b Found) int { return strings.Compare(a.Host, b.Host) })
+	names := make([]string, 0, len(found))
+	claims := make(map[string][]Found, len(found))
+	for _, f := range found {
+		name := shellyv1alpha1.DeviceObjectName(f.Info.MAC)
+		if _, ok := claims[name]; !ok {
+			names = append(names, name)
+		}
+		claims[name] = append(claims[name], f)
+	}
+	return names, claims
+}
+
+// settle picks the answer to record for one device from claims, the answers
+// that report its MAC. recorded is the address on the existing object, "" when
+// there is none.
+//
+// A single answer is taken as it is, also at a new address: a device that
+// moved (for example in a WiFi migration) no longer answers at its old one.
+// With several answers the recorded address wins if it is among them;
+// otherwise nothing is recorded (nil) until only one host reports the MAC.
+// Several answers always give an error, also when one of them is picked.
+func settle(name, recorded string, claims []Found) (*Found, error) {
+	if len(claims) == 1 {
+		return &claims[0], nil
+	}
+	hosts := make([]string, 0, len(claims))
+	for _, f := range claims {
+		hosts = append(hosts, f.Host)
+	}
+	reported := strings.Join(hosts, ", ")
+	if i := slices.Index(hosts, recorded); i >= 0 {
+		return &claims[i], fmt.Errorf(
+			"discovery: several hosts report the MAC of %s (%s): kept the recorded address %s", name, reported, recorded)
+	}
+	return nil, fmt.Errorf(
+		"discovery: several hosts report the MAC of %s (%s), none at the recorded address %q: not updated", name, reported, recorded)
+}
+
+// markDisplaced flips Online=false on the known devices whose address now
+// belongs to a device in updated (object name -> address), as markStale does
+// for devices that were not seen for long. LastSeen is preserved. A device
+// that was itself updated in this sweep has a fresh address, so it is left
+// alone. A resourceVersion conflict means the device changed after it was
+// listed; it is skipped, and the next sweep re-evaluates.
+func markDisplaced(
+	ctx context.Context, c client.Client, known []shellyv1alpha1.ShellyDevice, updated map[string]string,
+) error {
+	taken := make(map[string]struct{}, len(updated))
+	for _, address := range updated {
+		taken[address] = struct{}{}
+	}
+	var errs []error
+	for i := range known {
+		dev := &known[i]
+		if _, ok := updated[dev.Name]; ok || !dev.Status.Online {
+			continue
+		}
+		if _, ok := taken[dev.Status.Address]; !ok {
+			continue
+		}
+		dev.Status.Online = false
+		if err := c.Status().Update(ctx, dev); err != nil {
+			if apierrors.IsConflict(err) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("discovery: mark %s offline: %w", dev.Name, err))
+		}
 	}
 	return errors.Join(errs...)
 }

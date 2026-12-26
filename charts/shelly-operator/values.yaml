@@ -20,6 +20,8 @@ discovery:
   interval: 5m
 
 # Namespace ShellyDevice objects are created in. "" = the release namespace.
+# ShellyProfile objects and the Secrets they reference live there too. Each
+# referenced Secret needs the label shelly.thirdimpact.io/credential: "true".
 deviceNamespace: ""
 
 # ConfigMap mapping lowercased MAC -> desired device name. "" disables.

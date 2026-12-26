@@ -405,7 +405,7 @@ func createEnforceProfile(t *testing.T, ns string, cfg shellyv1alpha1.ProfileCon
 func createPasswordSecret(t *testing.T, ns, password string) {
 	t.Helper()
 	s := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "device-admin"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "device-admin", Labels: map[string]string{"shelly.thirdimpact.io/credential": "true"}},
 		StringData: map[string]string{"password": password},
 	}
 	if err := k8sClient.Create(context.Background(), s); err != nil {
@@ -854,7 +854,7 @@ func TestEnforceSwitchProtectionLimits(t *testing.T) {
 func createWifiSecret(t *testing.T, ns string) {
 	t.Helper()
 	s := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "wifi-creds"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "wifi-creds", Labels: map[string]string{"shelly.thirdimpact.io/credential": "true"}},
 		StringData: map[string]string{"new": "hunter2"},
 	}
 	if err := k8sClient.Create(context.Background(), s); err != nil {

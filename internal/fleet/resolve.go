@@ -15,6 +15,11 @@ import (
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 )
 
+// LabelCredential marks a Secret that a ShellyProfile may reference. A
+// reference is honoured only when the Secret carries this label with the
+// value "true".
+const LabelCredential = "shelly.thirdimpact.io/credential"
+
 // ResolveName returns the desired device name using the priority:
 //
 //  1. spec.displayName (user override, always wins)
@@ -91,16 +96,20 @@ func ResolveWifiPasswords(ctx context.Context, reader client.Reader, namespace s
 	return out, nil
 }
 
-// secretValue reads one key from a Secret. what names the value in errors
-// ("password", "wifi sta password", ...).
+// secretValue reads one key from a Secret that carries the LabelCredential
+// label. what names the value in errors ("password", "wifi sta password",
+// ...). A missing Secret, a missing key and a Secret without the label share
+// one error text, which names everything the reference needs.
 func secretValue(ctx context.Context, reader client.Reader, namespace string, ref *shellyv1alpha1.SecretKeyRef, what string) (string, error) {
 	var secret corev1.Secret
-	if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.Name}, &secret); err != nil {
+	err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.Name}, &secret)
+	if err != nil && !apierrors.IsNotFound(err) {
 		return "", fmt.Errorf("reading %s secret %s/%s: %w", what, namespace, ref.Name, err)
 	}
 	v, ok := secret.Data[ref.Key]
-	if !ok {
-		return "", fmt.Errorf("%s secret %s/%s has no key %q", what, namespace, ref.Name, ref.Key)
+	if err != nil || !ok || secret.Labels[LabelCredential] != "true" {
+		return "", fmt.Errorf("%s: no secret %s/%s with the label %s=true and the key %q",
+			what, namespace, ref.Name, LabelCredential, ref.Key)
 	}
 	return string(v), nil
 }

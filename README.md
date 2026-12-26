@@ -71,6 +71,43 @@ fetches the image in the same second. The device's answer, including a
 refusal such as `-114 No update info`, is kept in
 `status.lastFirmwareUpdate`. Keep `autoUpdate` on as the fallback.
 
+### Secrets used by a profile
+
+A profile's Secret reference (`spec.config.auth.passwordSecretRef`,
+`spec.config.wifi.sta.passSecretRef` and `sta1.passSecretRef`) is honoured
+only for a Secret in the same namespace that carries the opt-in label
+`shelly.thirdimpact.io/credential: "true"`:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: wifi-credentials
+  labels:
+    shelly.thirdimpact.io/credential: "true"
+stringData:
+  new: <your wifi password>
+```
+
+When External Secrets creates the Secret, set the label in the target
+template:
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+spec:
+  target:
+    template:
+      metadata:
+        labels:
+          shelly.thirdimpact.io/credential: "true"
+```
+
+A missing Secret, a missing key and a missing label all give the same
+message, and the device's `InSync` condition is Unknown/`CredentialsError`
+until the reference resolves. Label existing Secrets before you upgrade
+from a release that did not need the label.
+
 ### Device UI (LED ring, night mode, button)
 
 `spec.config.ui` manages a plug's LED ring and physical button on models

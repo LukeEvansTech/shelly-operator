@@ -14,7 +14,7 @@ discovery (`--discovery-cidrs`); `ShellyProfile` CRD with drift detection
 and enforce-mode correction (safest-first apply, auth password rollout
 from Secrets, non-convergence damping); the shelly_exporter device-list
 ConfigMap feed (`--exporter-configmap`); and a read-only dashboard
-(`--dashboard-bind`, default :8090) showing fleet state, per-device drift
+(`--dashboard-bind`, off by default) showing fleet state, per-device drift
 diffs, and profile matching; and wifi management (`spec.config.wifi` with
 sta/sta1 networks and passwords from Secrets); firmware auto-update; and
 switch, system, BLE, and plug-UI/LED sections. MQTT credentials are not
@@ -90,6 +90,33 @@ device's `*_ui` component and applies via `<component>.SetConfig`.
 `spec.config.system.timezone` sets `sys.location.tz` (alongside
 `ecoMode`); it governs schedule and LED night-mode local-time windows.
 
+### Dashboard
+
+The dashboard is off unless you turn it on, with `dashboard.enabled: true`
+in the chart or `--dashboard-bind=:8090` on the binary. The dashboard has
+no sign-in of its own; put it behind a proxy that has one, or limit who can
+reach it with a NetworkPolicy. The chart can create that policy, and can
+limit the host names the dashboard answers to:
+
+```yaml
+dashboard:
+  enabled: true
+  allowedHosts:
+    - shelly.example.com
+  networkPolicy:
+    enabled: true
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress
+```
+
+`allowedHosts` (`--dashboard-allowed-hosts`) is off while the list is empty.
+Once it is set, loopback and the names of the chart's Service are always
+allowed, and a request for any other host name gets a 403. `networkPolicy`
+is off by default, needs a network plugin that enforces NetworkPolicy, and
+admits only the peers in `from` to the dashboard port.
+
 ## Install (Helm)
 
 The chart and image are published to GHCR on each release:
@@ -108,7 +135,7 @@ Key values (see `charts/shelly-operator/values.yaml` for the full list):
 - `exporterConfigMap`: name of the ConfigMap rendered as a device-list
   feed for shelly_exporter. Empty string disables the feed.
 - `dashboard.enabled` / `dashboard.bind`: the read-only dashboard
-  (default on, `:8090`).
+  (default off; `:8090` when on).
 
 ## Getting Started
 

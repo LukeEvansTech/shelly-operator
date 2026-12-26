@@ -1,0 +1,33 @@
+{{- if and .Values.dashboard.enabled (.Values.dashboard.networkPolicy).enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "shelly-operator.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "shelly-operator.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "shelly-operator.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 8081
+          protocol: TCP
+    {{- if .Values.metrics.enabled }}
+    - ports:
+        - port: 8080
+          protocol: TCP
+    {{- end }}
+    {{- /* A rule with an empty "from" would admit every source, so an empty
+           list leaves the rule out. */}}
+    {{- with .Values.dashboard.networkPolicy.from }}
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - port: 8090
+          protocol: TCP
+    {{- end }}
+{{- end }}

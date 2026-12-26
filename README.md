@@ -82,6 +82,15 @@ time), and `buttonInMode` (`momentary` | `follow` | `flip` | `detached`).
 LED colours are intentionally not managed. The operator discovers the
 device's `*_ui` component and applies via `<component>.SetConfig`.
 
+### Pinning a device to a profile
+
+`spec.profileRef` on a `ShellyDevice` names the `ShellyProfile`, in the same
+namespace, that governs the device; selectors and priorities are then not
+considered. Write access to `shellydevices` therefore includes the choice of
+a device's profile, and with it the configuration and the Secrets that this
+profile references. Keep this in mind when you grant the device editor and
+admin roles in `config/rbac/`.
+
 ### Other config sections
 
 `spec.config.switch` also covers protection limits: `powerLimit`,

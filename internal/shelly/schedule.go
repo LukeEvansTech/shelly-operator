@@ -3,7 +3,14 @@ package shelly
 import (
 	"context"
 	"errors"
+	"fmt"
 )
+
+// maxScheduleJobs is the longest job list ListSchedules accepts. Shelly
+// documents a limit of 20 schedule jobs per device; this is more than three
+// times that, so that a firmware which raises it does not make a device
+// unmanageable.
+const maxScheduleJobs = 64
 
 // ScheduleCall is one RPC invocation a schedule job performs. Origin
 // (present on app-created jobs) is deliberately not modeled: the
@@ -23,13 +30,19 @@ type ScheduleJob struct {
 	Calls    []ScheduleCall `json:"calls"`
 }
 
-// ListSchedules returns the device's schedule jobs.
+// ListSchedules returns the device's schedule jobs. A list longer than
+// maxScheduleJobs is an error, never a shortened list: callers plan writes
+// from it.
 func (c *Client) ListSchedules(ctx context.Context) ([]ScheduleJob, error) {
 	var res struct {
 		Jobs []ScheduleJob `json:"jobs"`
 	}
 	if err := c.Call(ctx, "Schedule.List", nil, &res); err != nil {
 		return nil, err
+	}
+	if len(res.Jobs) > maxScheduleJobs {
+		return nil, fmt.Errorf("shelly: Schedule.List %s: device reports %d schedule jobs, more than the limit of %d",
+			c.host, len(res.Jobs), maxScheduleJobs)
 	}
 	return res.Jobs, nil
 }

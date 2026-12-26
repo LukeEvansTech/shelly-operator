@@ -247,6 +247,128 @@ func TestRecordMarksDisplacedDeviceOffline(t *testing.T) {
 	}
 }
 
+// changeStatus updates the status of a device as another writer would.
+func changeStatus(ctx context.Context, c client.Client, key client.ObjectKey, change func(*shellyv1alpha1.ShellyDeviceStatus)) error {
+	var dev shellyv1alpha1.ShellyDevice
+	if err := c.Get(ctx, key, &dev); err != nil {
+		return err
+	}
+	change(&dev.Status)
+	return c.Status().Update(ctx, &dev)
+}
+
+// racingClient lets another writer change each device right after it was read,
+// so that a write based on that read conflicts. It counts the reads.
+type racingClient struct {
+	client.Client
+	change func(*shellyv1alpha1.ShellyDeviceStatus)
+	gets   int
+}
+
+func (c *racingClient) Get(
+	ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption,
+) error {
+	c.gets++
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if c.change == nil {
+		return nil
+	}
+	return changeStatus(ctx, c.Client, key, c.change)
+}
+
+// A displaced device may change after the sweep listed it. A change that
+// settles its address or state is kept; any other does not keep it online.
+func TestMarkDisplacedAfterConcurrentChange(t *testing.T) {
+	setFirmware := func(st *shellyv1alpha1.ShellyDeviceStatus) { st.AvailableFirmware = "2.0.1" }
+	cases := []struct {
+		name string
+		// afterList changes the device between the list and the read,
+		// afterRead between the read and the write.
+		afterList, afterRead func(*shellyv1alpha1.ShellyDeviceStatus)
+		wantAddress          string
+		wantOnline           bool
+	}{
+		{name: "unchanged", wantAddress: addrA},
+		{name: "unrelated change", afterList: setFirmware, wantAddress: addrA},
+		{
+			name:        "moved",
+			afterList:   func(st *shellyv1alpha1.ShellyDeviceStatus) { st.Address = addrC },
+			wantAddress: addrC,
+			wantOnline:  true,
+		},
+		{
+			name:        "already offline",
+			afterList:   func(st *shellyv1alpha1.ShellyDeviceStatus) { st.Online = false },
+			wantAddress: addrA,
+		},
+		{name: "conflict on the write", afterRead: setFirmware, wantAddress: addrA, wantOnline: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := newTestSweeper(t)
+			// The second device keeps its address, so it must not be read.
+			mustRecord(t, s, time.Now(), answer(addrA, "AABBCCDDEE55"), answer(addrB, "AABBCCDDEE56"))
+			var known shellyv1alpha1.ShellyDeviceList
+			if err := s.Client.List(ctx, &known, client.InNamespace(s.Namespace)); err != nil {
+				t.Fatal(err)
+			}
+			key := client.ObjectKey{Namespace: s.Namespace, Name: "aabbccddee55"}
+			if c.afterList != nil {
+				if err := changeStatus(ctx, s.Client, key, c.afterList); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var before shellyv1alpha1.ShellyDevice
+			if err := s.Client.Get(ctx, key, &before); err != nil {
+				t.Fatal(err)
+			}
+
+			racing := &racingClient{Client: s.Client, change: c.afterRead}
+			if err := markDisplaced(ctx, racing, known.Items, map[string]string{"aabbccddee57": addrA}); err != nil {
+				t.Fatal(err)
+			}
+			if racing.gets != 1 {
+				t.Errorf("reads = %d, want 1", racing.gets)
+			}
+			var after shellyv1alpha1.ShellyDevice
+			if err := s.Client.Get(ctx, key, &after); err != nil {
+				t.Fatal(err)
+			}
+			if after.Status.Address != c.wantAddress || after.Status.Online != c.wantOnline {
+				t.Errorf("address %q, online %t: want %q, %t",
+					after.Status.Address, after.Status.Online, c.wantAddress, c.wantOnline)
+			}
+			untouched := c.name == "moved" || c.name == "already offline"
+			if untouched && after.ResourceVersion != before.ResourceVersion {
+				t.Error("the device was written although another writer had settled it")
+			}
+			if st := statusOf(t, s, "aabbccddee56"); !st.Online {
+				t.Error("a device at another address must stay online")
+			}
+		})
+	}
+}
+
+// A device that was deleted after the list is not an error.
+func TestMarkDisplacedDeletedDevice(t *testing.T) {
+	ctx := context.Background()
+	s := newTestSweeper(t)
+	mustRecord(t, s, time.Now(), answer(addrA, "AABBCCDDEE58"))
+	var known shellyv1alpha1.ShellyDeviceList
+	if err := s.Client.List(ctx, &known, client.InNamespace(s.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Client.Delete(ctx, known.Items[0].DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	if err := markDisplaced(ctx, s.Client, known.Items, map[string]string{"aabbccddee59": addrA}); err != nil {
+		t.Errorf("err = %v, want none", err)
+	}
+}
+
 // Two devices that swapped addresses both stay online.
 func TestRecordSwappedAddresses(t *testing.T) {
 	found := []Found{answer(addrA, "AABBCCDDEE54"), answer(addrB, "AABBCCDDEE53")}

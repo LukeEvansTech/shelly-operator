@@ -257,8 +257,11 @@ func settle(name, recorded string, claims []Found) (*Found, error) {
 // belongs to a device in updated (object name -> address), as markStale does
 // for devices that were not seen for long. LastSeen is preserved. A device
 // that was itself updated in this sweep has a fresh address, so it is left
-// alone. A resourceVersion conflict means the device changed after it was
-// listed; it is skipped, and the next sweep re-evaluates.
+// alone. known was listed before the upserts, so each device about to be
+// written is read again and left alone if it moved, went offline or was
+// deleted since. A resourceVersion conflict means it changed after that read;
+// it is skipped, and stays online until a later sweep updates it or marks it
+// offline.
 func markDisplaced(
 	ctx context.Context, c client.Client, known []shellyv1alpha1.ShellyDevice, updated map[string]string,
 ) error {
@@ -268,15 +271,25 @@ func markDisplaced(
 	}
 	var errs []error
 	for i := range known {
-		dev := &known[i]
-		if _, ok := updated[dev.Name]; ok || !dev.Status.Online {
+		listed := &known[i]
+		if _, ok := updated[listed.Name]; ok || !listed.Status.Online {
 			continue
 		}
-		if _, ok := taken[dev.Status.Address]; !ok {
+		if _, ok := taken[listed.Status.Address]; !ok {
+			continue
+		}
+		var dev shellyv1alpha1.ShellyDevice
+		if err := c.Get(ctx, client.ObjectKeyFromObject(listed), &dev); err != nil {
+			if !apierrors.IsNotFound(err) {
+				errs = append(errs, fmt.Errorf("discovery: get %s: %w", listed.Name, err))
+			}
+			continue
+		}
+		if !dev.Status.Online || dev.Status.Address != listed.Status.Address {
 			continue
 		}
 		dev.Status.Online = false
-		if err := c.Status().Update(ctx, dev); err != nil {
+		if err := c.Status().Update(ctx, &dev); err != nil {
 			if apierrors.IsConflict(err) {
 				continue
 			}

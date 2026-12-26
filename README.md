@@ -14,7 +14,7 @@ discovery (`--discovery-cidrs`); `ShellyProfile` CRD with drift detection
 and enforce-mode correction (safest-first apply, auth password rollout
 from Secrets, non-convergence damping); the shelly_exporter device-list
 ConfigMap feed (`--exporter-configmap`); and a read-only dashboard
-(`--dashboard-bind`, default :8090) showing fleet state, per-device drift
+(`--dashboard-bind`, off by default) showing fleet state, per-device drift
 diffs, and profile matching; and wifi management (`spec.config.wifi` with
 sta/sta1 networks and passwords from Secrets); firmware auto-update; and
 switch, system, BLE, and plug-UI/LED sections. MQTT credentials are not
@@ -135,7 +135,7 @@ Key values (see `charts/shelly-operator/values.yaml` for the full list):
 - `exporterConfigMap`: name of the ConfigMap rendered as a device-list
   feed for shelly_exporter. Empty string disables the feed.
 - `dashboard.enabled` / `dashboard.bind`: the read-only dashboard
-  (default on, `:8090`).
+  (default off; `:8090` when on).
 
 ## Getting Started
 

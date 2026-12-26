@@ -41,12 +41,33 @@ exporterConfigMap: ""
 exporterDeviceUpdateInterval: 30s
 
 dashboard:
-  # Serve the read-only dashboard.
-  enabled: true
+  # Serve the read-only dashboard. Off unless you turn it on.
+  # The dashboard has no sign-in of its own; put it behind a proxy that has
+  # one, or limit who can reach it with a NetworkPolicy (networkPolicy below).
+  enabled: false
   # Listen address for the dashboard. NOTE (v0 simplification): the container
   # and Service ports are hardcoded to 8090, so the port here must stay 8090
   # unless you also adjust the Deployment/Service port templates.
   bind: ":8090"
+  # Host names the dashboard answers to, without scheme or port, e.g.
+  # ["shelly.example.com"]. Empty list turns the check off. To turn it on, list
+  # every name you open the dashboard under, such as the hostname of your
+  # ingress or route. Loopback (kubectl port-forward) and the names of the
+  # chart's Service are then always allowed; any other name gets a 403.
+  # Needs an operator image that has the --dashboard-allowed-hosts flag.
+  allowedHosts: []
+  networkPolicy:
+    # Create a NetworkPolicy that limits the dashboard port to the sources in
+    # `from`. Has no effect unless dashboard.enabled is true and the cluster's
+    # network plugin enforces NetworkPolicy. The health port, and the metrics
+    # port when metrics.enabled is true, stay open to every source.
+    enabled: false
+    # Standard NetworkPolicy peers, e.g. the namespace of your proxy:
+    #   - namespaceSelector:
+    #       matchLabels:
+    #         kubernetes.io/metadata.name: ingress
+    # Empty list admits no source to the dashboard port.
+    from: []
 
 metrics:
   # When true the manager serves plain-HTTP /metrics on :8080.

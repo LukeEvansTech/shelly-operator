@@ -1,7 +1,8 @@
 // Package dashboard serves the operator's read-only web UI: fleet state,
 // per-device drift detail, and profile matching. It never writes to
 // devices or the cluster -- git is the only write path. Secret values are
-// never rendered. No app-level auth (network/ingress protected).
+// never rendered. The dashboard has no sign-in of its own; put it behind
+// a proxy that has one, or limit who can reach it with a NetworkPolicy.
 package dashboard
 
 import (
@@ -40,6 +41,9 @@ type Server struct {
 	NameMapName  string
 	RegistryName string
 	Addr         string // listen address, e.g. ":8090"
+	// AllowedHosts are the host names the dashboard answers to, next to
+	// loopback. Empty turns the check off.
+	AllowedHosts []string
 }
 
 // NeedLeaderElection: the dashboard serves reads on every replica.
@@ -54,7 +58,7 @@ func (s *Server) Start(ctx context.Context) error {
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 	}()
-	logf.FromContext(ctx).WithName("dashboard").Info("serving", "addr", s.Addr)
+	logf.FromContext(ctx).WithName("dashboard").Info("serving", "addr", s.Addr, "allowedHosts", s.AllowedHosts)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
@@ -68,6 +72,10 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /profiles", s.handleProfiles)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
+		if !hostAllowed(r.Host, s.AllowedHosts) {
+			http.Error(w, "This host name is not in the list of allowed hosts.", http.StatusForbidden)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	})
 }

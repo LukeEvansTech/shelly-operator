@@ -90,6 +90,33 @@ device's `*_ui` component and applies via `<component>.SetConfig`.
 `spec.config.system.timezone` sets `sys.location.tz` (alongside
 `ecoMode`); it governs schedule and LED night-mode local-time windows.
 
+### Dashboard
+
+The dashboard is off unless you turn it on, with `dashboard.enabled: true`
+in the chart or `--dashboard-bind=:8090` on the binary. The dashboard has
+no sign-in of its own; put it behind a proxy that has one, or limit who can
+reach it with a NetworkPolicy. The chart can create that policy, and can
+limit the host names the dashboard answers to:
+
+```yaml
+dashboard:
+  enabled: true
+  allowedHosts:
+    - shelly.example.com
+  networkPolicy:
+    enabled: true
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress
+```
+
+`allowedHosts` (`--dashboard-allowed-hosts`) is off while the list is empty.
+Once it is set, loopback and the names of the chart's Service are always
+allowed, and a request for any other host name gets a 403. `networkPolicy`
+is off by default, needs a network plugin that enforces NetworkPolicy, and
+admits only the peers in `from` to the dashboard port.
+
 ## Install (Helm)
 
 The chart and image are published to GHCR on each release:

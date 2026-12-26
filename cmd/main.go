@@ -118,8 +118,14 @@ func main() {
 			"overwritten before they are ever read -- and Shelly firmware 2.0.0 answers HTTP 429 under load, "+
 			"which leaves devices unverifiable. Match it to the scrape interval.")
 	var dashboardAddr string
-	flag.StringVar(&dashboardAddr, "dashboard-bind", ":8090",
-		"Listen address for the read-only dashboard. Empty disables it.")
+	flag.StringVar(&dashboardAddr, "dashboard-bind", "",
+		"Listen address for the read-only dashboard, for example :8090. Empty disables it. "+
+			"The dashboard has no sign-in of its own; put it behind a proxy that has one, "+
+			"or limit who can reach it with a NetworkPolicy.")
+	var dashboardHosts string
+	flag.StringVar(&dashboardHosts, "dashboard-allowed-hosts", "",
+		"Comma-separated host names the dashboard answers to, without scheme or port. "+
+			"Loopback is always allowed once the list is set. Empty turns the check off.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -282,6 +288,7 @@ func main() {
 			NameMapName:  nameMapName,
 			RegistryName: registryName,
 			Addr:         dashboardAddr,
+			AllowedHosts: dashboard.ParseHosts(dashboardHosts),
 		}); err != nil {
 			setupLog.Error(err, "unable to add dashboard")
 			os.Exit(1)

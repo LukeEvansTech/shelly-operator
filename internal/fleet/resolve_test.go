@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -189,6 +190,7 @@ func TestResolveWifiPasswords(t *testing.T) {
 	r := stubReader{secrets: map[string]*corev1.Secret{
 		"wifi-creds": {Data: map[string][]byte{"new": []byte("hunter2"), "old": []byte("legacy")}},
 	}}
+	r.secrets["wifi-creds"].Labels = map[string]string{LabelCredential: "true"}
 
 	t.Run("nil section resolves empty", func(t *testing.T) {
 		got, err := ResolveWifiPasswords(context.Background(), r, "ns", nil)
@@ -224,7 +226,7 @@ func TestResolveWifiPasswords(t *testing.T) {
 			Sta: &shellyv1alpha1.WifiNetwork{PassSecretRef: &shellyv1alpha1.SecretKeyRef{Name: "wifi-creds", Key: "nope"}},
 		}
 		_, err := ResolveWifiPasswords(context.Background(), r, "ns", w)
-		if err == nil || !strings.Contains(err.Error(), `no key "nope"`) {
+		if err == nil || !strings.Contains(err.Error(), `the key "nope"`) {
 			t.Fatalf("want missing-key error, got %v", err)
 		}
 	})
@@ -253,6 +255,7 @@ func TestResolveWifiPasswords(t *testing.T) {
 func TestResolvePassword(t *testing.T) {
 	auth := &shellyv1alpha1.AuthSection{PasswordSecretRef: &shellyv1alpha1.SecretKeyRef{Name: "creds", Key: "password"}}
 	r := stubReader{secrets: map[string]*corev1.Secret{"creds": {Data: map[string][]byte{"password": []byte("hunter2")}}}}
+	r.secrets["creds"].Labels = map[string]string{LabelCredential: "true"}
 	got, err := ResolvePassword(context.Background(), r, "ns", auth)
 	if err != nil || got != "hunter2" {
 		t.Errorf("got %q, %v", got, err)
@@ -266,5 +269,52 @@ func TestResolvePassword(t *testing.T) {
 	}
 	if got, err := ResolvePassword(context.Background(), r, "ns", nil); err != nil || got != "" {
 		t.Errorf("nil auth must be empty, nil: %q %v", got, err)
+	}
+}
+
+func TestSecretRefNeedsCredentialLabel(t *testing.T) {
+	const key = "value"
+	secret := func(dataKey string, labels map[string]string) map[string]*corev1.Secret {
+		return map[string]*corev1.Secret{"creds": {
+			ObjectMeta: metav1.ObjectMeta{Labels: labels},
+			Data:       map[string][]byte{dataKey: []byte(strings.Repeat("x", 12))},
+		}}
+	}
+	labelled := map[string]string{LabelCredential: "true"}
+	ref := &shellyv1alpha1.SecretKeyRef{Name: "creds", Key: key}
+	auth := &shellyv1alpha1.AuthSection{PasswordSecretRef: ref}
+	wifi := &shellyv1alpha1.WifiSection{Sta: &shellyv1alpha1.WifiNetwork{PassSecretRef: ref}}
+
+	accepted := stubReader{secrets: secret(key, labelled)}
+	if got, err := ResolvePassword(context.Background(), accepted, "ns", auth); err != nil || got == "" {
+		t.Errorf("labelled secret must resolve, got length %d, err %v", len(got), err)
+	}
+
+	const want = `no secret ns/creds with the label shelly.thirdimpact.io/credential=true and the key "value"`
+	for name, secrets := range map[string]map[string]*corev1.Secret{
+		"missing secret":    nil,
+		"missing key":       secret("other", labelled),
+		"no label":          secret(key, nil),
+		"other label value": secret(key, map[string]string{LabelCredential: "false"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := stubReader{secrets: secrets}
+			got, err := ResolvePassword(context.Background(), r, "ns", auth)
+			if err == nil || err.Error() != "password: "+want || got != "" {
+				t.Errorf("password: got length %d, err %v", len(got), err)
+			}
+			pw, err := ResolveWifiPasswords(context.Background(), r, "ns", wifi)
+			if err == nil || err.Error() != "wifi sta password: "+want || pw != (WifiPasswords{}) {
+				t.Errorf("wifi: got length %d, err %v", len(pw.Sta), err)
+			}
+		})
+	}
+}
+
+func TestSecretReadErrorIsKept(t *testing.T) {
+	readErr := errors.New("api unavailable")
+	auth := &shellyv1alpha1.AuthSection{PasswordSecretRef: &shellyv1alpha1.SecretKeyRef{Name: "creds", Key: "value"}}
+	if _, err := ResolvePassword(context.Background(), stubReader{err: readErr}, "ns", auth); !errors.Is(err, readErr) {
+		t.Errorf("want the read error, got %v", err)
 	}
 }

@@ -14,7 +14,7 @@ import (
 
 // defaultHTTPClient bounds calls to unresponsive devices even when the
 // caller forgets a context deadline.
-var defaultHTTPClient = &http.Client{Timeout: 10 * time.Second}
+var defaultHTTPClient = NewHTTPClient(10 * time.Second)
 
 // tooManyRequestsRetries is how many times a 429 is retried. Firmware 2.0.0
 // answered 429 while its digest nonce table was full and cleared within
@@ -45,11 +45,12 @@ type Option func(*Client)
 func WithPassword(pw string) Option { return func(c *Client) { c.password = pw } }
 
 // WithHTTPClient overrides the default client (e.g. to set a shorter
-// Timeout). A nil hc is ignored.
+// Timeout). A nil hc is ignored. The client uses a copy of hc that does not
+// follow redirects.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) {
 		if hc != nil {
-			c.hc = hc
+			c.hc = withoutRedirects(hc)
 		}
 	}
 }

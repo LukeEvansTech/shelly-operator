@@ -1,6 +1,6 @@
 # ShellyDevice objects are normally created by the discovery sweeper and
-# named by lowercased MAC. Users only set spec fields, e.g. to pause
-# management or pin a profile.
+# named by lowercased MAC. Users only set spec fields, e.g. to approve the
+# device, pause management or pin a profile.
 apiVersion: shelly.thirdimpact.io/v1alpha1
 kind: ShellyDevice
 metadata:
@@ -8,3 +8,8 @@ metadata:
 spec:
   displayName: office-desk
   paused: false
+  # The operator configures the device only while these equal its
+  # status.deviceID and status.address.
+  approval:
+    deviceID: shellyplusplugs-3c8a1fec8e3c
+    address: 10.32.8.38

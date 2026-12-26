@@ -22,6 +22,54 @@ implemented.
 
 ## Description
 
+### Device approval
+
+The operator configures a device only after you approve it. Discovery
+records every device it finds, with the id and address the device answered
+with, and leaves `spec.approval` unset. Until you set it, the `InSync`
+condition is Unknown/`PendingApproval`, the operator and the dashboard send
+the device no RPC calls, and no registry labels are stamped on it.
+
+To approve one device, copy `status.deviceID` and `status.address` into its
+spec, in your fleet repository or with a patch:
+
+```yaml
+apiVersion: shelly.thirdimpact.io/v1alpha1
+kind: ShellyDevice
+metadata:
+  name: 3c8a1fec8e3c
+spec:
+  approval:
+    deviceID: shellyplusplugs-3c8a1fec8e3c
+    address: 10.32.8.38
+```
+
+```sh
+kubectl patch shellydevice 3c8a1fec8e3c -n <namespace> --type merge \
+  -p '{"spec":{"approval":{"deviceID":"shellyplusplugs-3c8a1fec8e3c","address":"10.32.8.38"}}}'
+```
+
+An approval holds for that id at that address. When either one changes, the
+device goes back to `PendingApproval` until you update `spec.approval`, so
+give devices a fixed address (a DHCP reservation). An entry in the name map
+or the registry is not an approval. To withdraw one, remove `spec.approval`.
+
+To approve several devices at once, write the approvals to a file, check
+each line against the devices you own, and apply it:
+
+```sh
+kubectl get shellydevices -n <namespace> -o json | jq '{
+  apiVersion: "v1", kind: "List",
+  items: [.items[] | select(.status.deviceID and .status.address) | {
+    apiVersion, kind,
+    metadata: {name: .metadata.name, namespace: .metadata.namespace},
+    spec: {approval: {deviceID: .status.deviceID, address: .status.address}}
+  }]
+}' > approvals.json
+
+kubectl apply --server-side --field-manager=device-approval -f approvals.json
+```
+
 ### WiFi migration
 
 `spec.config.wifi` manages the device's client networks: `sta` (primary)
@@ -38,7 +86,8 @@ fall back to sta1 instead of being stranded (the controller warns when
 unreachable right after a wifi write, its InSync condition goes
 Unknown/`WifiApplied` until discovery re-finds it at its new address --
 so `--discovery-cidrs` must cover BOTH the old and new subnets for the
-duration of the migration. See
+duration of the migration. The new address needs a new
+[approval](#device-approval) before the operator manages the device again. See
 `config/samples/shelly_v1alpha1_shellyprofile.yaml` for a worked example.
 
 ### Firmware auto-update
@@ -109,6 +158,32 @@ Key values (see `charts/shelly-operator/values.yaml` for the full list):
   feed for shelly_exporter. Empty string disables the feed.
 - `dashboard.enabled` / `dashboard.bind`: the read-only dashboard
   (default on, `:8090`).
+
+Discovered devices start in `PendingApproval`: see
+[Device approval](#device-approval).
+
+### Upgrading to a version with device approval
+
+Devices from an earlier version have no `spec.approval`. After the upgrade
+they all show `PendingApproval`: drift checks, enforcement, and
+operator-started firmware updates and reboots stop until you approve them.
+The devices keep their current configuration and keep working, and discovery
+and the exporter feed go on as before. `shelly_device_in_sync` reads 0 and
+`shelly_device_in_sync_reason` carries `PendingApproval` in the meantime, so
+expect alerts on those series.
+
+1. Update the CRDs first, from a checkout of the new version. `helm upgrade`
+   does not do it, and without the new CRD the API server drops the new
+   fields:
+
+   ```sh
+   kubectl apply --server-side --force-conflicts -f charts/shelly-operator/crds/
+   ```
+
+2. Upgrade the operator and wait for one discovery sweep, which fills in
+   `status.deviceID`.
+3. Approve the fleet with the commands under
+   [Device approval](#device-approval).
 
 ## Getting Started
 

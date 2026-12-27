@@ -11,9 +11,13 @@ const (
 	// ReasonNoProfile: no ShellyProfile selector matches this device.
 	ReasonNoProfile = "NoProfile"
 	// ReasonProfileNotFound: spec.profileRef names a profile that does not exist.
-	ReasonProfileNotFound   = "ProfileNotFound"
-	ReasonOffline           = "Offline"
-	ReasonPaused            = "Paused"
+	ReasonProfileNotFound = "ProfileNotFound"
+	ReasonOffline         = "Offline"
+	ReasonPaused          = "Paused"
+	// ReasonPendingApproval: spec.approval is unset, or does not equal the
+	// device's current status.deviceID and status.address. The operator
+	// sends the device nothing until a user approves it.
+	ReasonPendingApproval   = "PendingApproval"
 	ReasonConfigFetchFailed = "ConfigFetchFailed"
 	// ReasonAuthRequired: the device requires digest auth credentials the
 	// controller does not have yet (configure
@@ -34,6 +38,6 @@ const (
 	// device then became unreachable at its old address -- expected when
 	// it moved to a new network. Discovery updates status.address when
 	// the device reappears; ensure --discovery-cidrs covers the new
-	// subnet.
+	// subnet, then approve the new address.
 	ReasonWifiApplied = "WifiApplied"
 )

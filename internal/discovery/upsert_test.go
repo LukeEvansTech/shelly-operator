@@ -38,6 +38,12 @@ func TestApplyDeviceCreatesAndUpdates(t *testing.T) {
 	if dev.Status.Address != "10.32.8.38" || !dev.Status.Online || dev.Status.Firmware != "fw-1" {
 		t.Errorf("status = %+v", dev.Status)
 	}
+	if dev.Status.DeviceID != "shellyplusplug-3c8a1fec8e3c" {
+		t.Errorf("status.deviceID = %q", dev.Status.DeviceID)
+	}
+	if dev.Spec.Approval != nil {
+		t.Errorf("discovery must not approve a device: %+v", dev.Spec.Approval)
+	}
 	if dev.Status.LastSeen == nil || dev.Status.LastSeen.Unix() != now.Unix() {
 		t.Errorf("lastSeen = %v, want %v", dev.Status.LastSeen, now)
 	}

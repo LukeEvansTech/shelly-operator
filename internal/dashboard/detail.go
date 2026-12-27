@@ -70,8 +70,15 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	view.Name = name
 
-	// Live diff only when reachable and governed by a profile.
-	if dev.Status.Online && dev.Status.Address != "" && profile != nil {
+	// Live diff only when reachable, approved and governed by a profile.
+	live := dev.Status.Online && fleet.Approved(&dev) && profile != nil
+	if live {
+		if err := fleet.VerifyDevice(ctx, s.HTTP, dev.Status.Address, dev.Status.MAC); err != nil {
+			view.Message = appendMsg(view.Message, diagnostic("Device identity check failed.", err))
+			live = false
+		}
+	}
+	if live {
 		password, pwErr := fleet.ResolvePassword(ctx, s.Reader, dev.Namespace, profile.Spec.Config.Auth)
 		if pwErr != nil {
 			view.Message = appendMsg(view.Message, diagnostic("Password secret unavailable.", pwErr))

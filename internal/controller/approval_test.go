@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
+	"github.com/LukeEvansTech/shelly-operator/internal/discovery"
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly/shellytest"
 )
 
@@ -259,6 +260,59 @@ func TestMoveWithoutRegistryPatch(t *testing.T) {
 	got := reconcile(t, r, ns, dev.Name)
 	if sent.n.Load() != 0 || got.Status.Address != hostOf(other.URL) || inSyncReason(got) != "" {
 		t.Error("expected the cycle to stop before the first probe or status write")
+	}
+}
+
+func TestReconcileStopsAfterRecordedMoveAndReturn(t *testing.T) {
+	ctx := t.Context()
+	ns := newNamespace(t)
+	const mac = "AABBCCDDEEA6"
+	fixture := func() *shellytest.Device {
+		return &shellytest.Device{ID: "fixture", MAC: mac, Gen: 2, Model: "SNPL-00112UK", App: "PlusPlugUK"}
+	}
+	first, other := shellytest.New(fixture()), shellytest.New(fixture())
+	defer first.Close()
+	defer other.Close()
+	start := createDevice(t, ns, mac, hostOf(first.URL), true, false, "")
+	createProfile(t, ns, shellyv1alpha1.ProfileConfig{})
+
+	sweep := func(addr string) {
+		t.Helper()
+		s := &discovery.Sweeper{Client: k8sClient, Namespace: ns, ExtraHosts: []string{addr}}
+		if err := s.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var observed shellyv1alpha1.ShellyDevice
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(start), &observed); err != nil {
+			t.Fatal(err)
+		}
+		if observed.Status.Address != addr || observed.Generation != start.Generation {
+			t.Fatalf("expected discovery to record %s without changing the spec", addr)
+		}
+	}
+	sent := &countingTransport{after: func(n int32) {
+		if n == 1 {
+			sweep(hostOf(other.URL))
+			sweep(hostOf(first.URL))
+		}
+	}}
+	r, _ := newReconciler()
+	r.HTTP = &http.Client{Transport: sent}
+	got := reconcile(t, r, ns, start.Name)
+	if sent.n.Load() != 1 || inSyncReason(got) != "" {
+		t.Fatal("expected the old cycle to stop after the probe")
+	}
+	attempt := &shellyv1alpha1.FirmwareUpdateAttempt{Time: metav1.Now(), Target: "next"}
+	if r.recordUpdateAttempt(ctx, start, attempt) || r.saveAuthChange(ctx, start, true) == nil {
+		t.Fatal("accepted a result from before the move")
+	}
+
+	// A routine observation of the same pair keeps the revision, and
+	// the original approval still permits a fresh cycle.
+	sweep(hostOf(first.URL))
+	fresh := reconcile(t, r, ns, start.Name)
+	if !sameApproval(got, fresh) || inSyncReason(fresh) != shellyv1alpha1.ReasonInSync {
+		t.Fatal("expected a fresh cycle to finish under the original approval")
 	}
 }
 

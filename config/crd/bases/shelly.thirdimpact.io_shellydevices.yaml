@@ -227,6 +227,10 @@ spec:
                 description: Gen is the Shelly RPC API generation (2, 3, or 4).
                 format: int32
                 type: integer
+              identityRevision:
+                description: IdentityRevision tracks ID and address changes.
+                format: int64
+                type: integer
               lastFirmwareUpdate:
                 description: |-
                   LastFirmwareUpdate records the most recent firmware update the

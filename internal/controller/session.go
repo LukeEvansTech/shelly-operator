@@ -21,6 +21,7 @@ import (
 func sameApproval(start, current *shellyv1alpha1.ShellyDevice) bool {
 	return current.UID == start.UID && current.Generation == start.Generation &&
 		current.DeletionTimestamp.IsZero() && !current.Spec.Paused && current.Status.Online &&
+		current.Status.IdentityRevision == start.Status.IdentityRevision &&
 		current.Status.Address == start.Status.Address && current.Status.DeviceID == start.Status.DeviceID &&
 		fleet.Approved(current) && shellyv1alpha1.DiscoveryReady(current)
 }

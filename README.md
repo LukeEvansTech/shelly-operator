@@ -280,8 +280,13 @@ Key values (see `charts/shelly-operator/values.yaml` for the full list):
 
 - `discovery.cidrs`: IPv4 subnets swept for Shelly devices. Empty list
   disables discovery.
-- `exporterConfigMap`: name of the ConfigMap rendered as a device-list
-  feed for shelly_exporter. Empty string disables the feed.
+- `exporterConfigMap` selects the ConfigMap for shelly_exporter. An empty
+  string disables the feed. The operator renders it at startup, even with no
+  devices, and refreshes it on approval, identity and reachability changes.
+  Each entry pairs a host with its approved `expectedDeviceID`. Only approved
+  online devices appear. As with dashboard reads, the feed waits for discovery
+  to confirm the identity and labels. If online devices report different IDs
+  at one host, that host stays out until the reports agree.
 - `dashboard.enabled` / `dashboard.bind`: the read-only dashboard
   (default off; `:8090` when on).
 
@@ -293,10 +298,15 @@ Discovered devices start in `PendingApproval`: see
 Devices from an earlier version have no `spec.approval`. After the upgrade
 they all show `PendingApproval`: drift checks, enforcement, and
 operator-started firmware updates and reboots stop until you approve them.
-The devices keep their current configuration and keep working, and discovery
-and the exporter feed go on as before. `shelly_device_in_sync` reads 0 and
+Devices retain their current configuration and discovery continues.
+`shelly_device_in_sync` reads 0 and
 `shelly_device_in_sync_reason` carries `PendingApproval` in the meantime, so
 expect alerts on those series.
+
+If the feed is enabled, upgrade the exporter to a version that checks
+`expectedDeviceID` before upgrading the operator. Arrange for the exporter
+to restart when the ConfigMap changes, including when approval is withdrawn.
+Devices leave the inventory until approved.
 
 1. Update the CRDs first, from a checkout of the new version. `helm upgrade`
    does not do it, and without the new CRD the API server drops the new

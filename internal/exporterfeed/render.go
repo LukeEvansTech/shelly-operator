@@ -4,11 +4,13 @@
 package exporterfeed
 
 import (
+	"maps"
 	"slices"
 
 	"sigs.k8s.io/yaml"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
+	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 )
 
 // Options are the non-inventory parts of shelly_exporter's config file.
@@ -26,21 +28,36 @@ type exporterConfig struct {
 }
 
 type exporterDevice struct {
-	Host string `json:"host"`
+	Host             string `json:"host"`
+	ExpectedDeviceID string `json:"expectedDeviceID"`
 }
 
-// RenderConfig produces shelly_exporter's config.yaml for the online
+// RenderConfig produces shelly_exporter's config.yaml for online, approved
 // devices, sorted by address for deterministic output (no spurious
 // ConfigMap updates).
 func RenderConfig(devs []shellyv1alpha1.ShellyDevice, opts Options) (string, error) {
-	hosts := make([]string, 0, len(devs))
+	// An address with conflicting online identities stays out of the
+	// inventory until discovery settles it, regardless of list order.
+	observed := make(map[string]string)
+	approved := make(map[string]string)
 	for i := range devs {
-		if devs[i].Status.Online && devs[i].Status.Address != "" {
-			hosts = append(hosts, devs[i].Status.Address)
+		dev := &devs[i]
+		addr, id := dev.Status.Address, dev.Status.DeviceID
+		if !dev.Status.Online || addr == "" {
+			continue
+		}
+		if prev, ok := observed[addr]; ok && prev != id {
+			observed[addr] = ""
+		} else {
+			observed[addr] = id
+		}
+		// Discovery may retain the approved pair during a conflict.
+		// Wait for the same settled identity as the live dashboard.
+		if fleet.Approved(dev) && shellyv1alpha1.DiscoveryReady(dev) {
+			approved[addr] = dev.Spec.Approval.DeviceID
 		}
 	}
-	slices.Sort(hosts)
-	hosts = slices.Compact(hosts)
+	hosts := slices.Sorted(maps.Keys(approved))
 	cfg := exporterConfig{
 		ListenAddress:        opts.ListenAddress,
 		Debug:                opts.Debug,
@@ -48,7 +65,9 @@ func RenderConfig(devs []shellyv1alpha1.ShellyDevice, opts Options) (string, err
 		Devices:              make([]exporterDevice, 0, len(hosts)),
 	}
 	for _, h := range hosts {
-		cfg.Devices = append(cfg.Devices, exporterDevice{Host: h})
+		if observed[h] == approved[h] {
+			cfg.Devices = append(cfg.Devices, exporterDevice{Host: h, ExpectedDeviceID: approved[h]})
+		}
 	}
 	out, err := yaml.Marshal(cfg)
 	if err != nil {

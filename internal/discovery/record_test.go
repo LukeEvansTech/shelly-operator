@@ -2,13 +2,17 @@ package discovery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
@@ -129,7 +133,7 @@ func TestRecordMovesDevice(t *testing.T) {
 }
 
 // Without an answer from the recorded address, two hosts that report one MAC
-// change nothing.
+// leave the address and freshness unchanged.
 func TestRecordHoldsWhenRecordedAddressIsSilent(t *testing.T) {
 	found := []Found{answer(addrB, "AABBCCDDEE22"), answer(addrC, "AABBCCDDEE22")}
 	inBothOrders(t, found, func(t *testing.T, found []Found) {
@@ -523,5 +527,226 @@ func TestDisplacedByUnrecordedAnswer(t *testing.T) {
 				t.Errorf("unexpected devices: %v", got)
 			}
 		})
+	}
+}
+
+func TestPerSweepLimitStillDisplaces(t *testing.T) {
+	s := newTestSweeper(t)
+	s.newPerSweep = 1
+	now := time.Now()
+	mustRecord(t, s, now, answer(addrB, "previous"))
+	found := []Found{answer(addrB, "new"), answer(addrA, "first")}
+	if err := s.record(t.Context(), now.Add(time.Minute), found); err == nil {
+		t.Fatal("expected the per-sweep creation limit")
+	}
+	if statusOf(t, s, "previous").Online || !slices.Equal(deviceNames(t, s), []string{"first", "previous"}) {
+		t.Fatal("expected old occupant offline and new object deferred")
+	}
+}
+
+func TestDiscoveryRemembersAuth(t *testing.T) {
+	s := newTestSweeper(t)
+	name := strings.Repeat("d", 12)
+	f := answer(addrA, name)
+	f.Info.AuthEnabled = true
+	mustRecord(t, s, time.Now(), f)
+	f.Info.AuthEnabled = false
+	for range 2 {
+		mustRecord(t, s, time.Now(), f)
+		st := statusOf(t, s, name)
+		if st.AuthEnabled || !shellyv1alpha1.AuthRequired(&st) {
+			t.Fatal("the latest observation must not erase enrollment")
+		}
+	}
+}
+
+func TestConflictingClaimsEmitOneWarning(t *testing.T) {
+	name := strings.Repeat("c", 12)
+	inBothOrders(t, []Found{answer(addrA, name), answer(addrB, name)}, func(t *testing.T, found []Found) {
+		s := newTestSweeper(t)
+		rec := record.NewFakeRecorder(4)
+		s.Recorder = rec
+		check := func() {
+			t.Helper()
+			if s.record(t.Context(), time.Now(), found) == nil || len(rec.Events) != 1 {
+				t.Fatal("expected one conflict event")
+			}
+			if event := <-rec.Events; !strings.HasPrefix(event, "Warning DiscoveryConflict ") || len(event) > 160 {
+				t.Errorf("unexpected warning: %s", event)
+			}
+		}
+		check()
+		if len(deviceNames(t, s)) != 0 {
+			t.Fatal("ambiguous new device recorded")
+		}
+		mustRecord(t, s, time.Now(), answer(addrB, name))
+		check()
+		if statusOf(t, s, name).Address != addrB {
+			t.Fatal("recorded address changed")
+		}
+	})
+}
+
+func TestVerifiedFirmwareChangeAfterExpiry(t *testing.T) {
+	ctx, now := t.Context(), time.Now().Truncate(time.Second)
+	s := newTestSweeper(t)
+	name := strings.Repeat("e", 12)
+	original := answer(addrA, name)
+	original.Info.AuthEnabled = true
+	mustRecord(t, s, now, original)
+	key := client.ObjectKey{Namespace: s.Namespace, Name: name}
+	read := func() *shellyv1alpha1.ShellyDevice {
+		t.Helper()
+		var dev shellyv1alpha1.ShellyDevice
+		if err := s.Client.Get(ctx, key, &dev); err != nil {
+			t.Fatal(err)
+		}
+		return &dev
+	}
+	dev := read()
+	dev.Labels[shellyv1alpha1.LabelRoom] = "room"
+	dev.Spec.ProfileRef = "pinned"
+	dev.Spec.Approval = &shellyv1alpha1.DeviceApproval{DeviceID: original.Info.ID, Address: addrA}
+	if err := s.Client.Update(ctx, dev); err != nil {
+		t.Fatal(err)
+	}
+
+	changed := answer(addrA, name)
+	changed.Info.Model, changed.Info.App, changed.Info.Gen = "next", "PlusPlugUKv2", 3
+	later := now.Add(time.Hour)
+	reject := func(found ...Found) {
+		t.Helper()
+		if err := s.record(ctx, later, found); err == nil {
+			t.Fatal("expected conflict")
+		}
+		got := read()
+		if shellyv1alpha1.DiscoveryReady(got) || got.Status.LastSeen == nil || !got.Status.LastSeen.Time.Equal(now) ||
+			got.Status.App != original.Info.App || got.Labels[shellyv1alpha1.LabelApp] != original.Info.App {
+			t.Fatal("conflicting observation affected profile selection or freshness")
+		}
+	}
+	reject(changed)
+	if err := markStale(ctx, s.Client, s.Namespace, later.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if read().Status.Online {
+		t.Fatal("expected stale device")
+	}
+
+	accept := func(address string) {
+		t.Helper()
+		value, err := json.Marshal(map[string]any{
+			"deviceID": changed.Info.ID, "address": address,
+			"model": changed.Info.Model, "app": changed.Info.App, "gen": changed.Info.Gen,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := read()
+		current.Annotations = map[string]string{acceptDiscovery: string(value)}
+		if err := s.Client.Update(ctx, current); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accept(addrB)
+	reject(changed)
+	accept(addrA)
+	reject(changed, answer(addrB, name))
+	mustRecord(t, s, later, changed)
+	got := read()
+	if got.UID != dev.UID || !reflect.DeepEqual(got.Spec, dev.Spec) || got.Labels[shellyv1alpha1.LabelRoom] != "room" {
+		t.Fatal("lost the original object, spec or registry labels")
+	}
+	if got.Status.AuthEnabled || !shellyv1alpha1.AuthRequired(&got.Status) {
+		t.Fatal("expected the new observation to retain the enrollment requirement")
+	}
+	if !got.Status.Online || got.Status.LastSeen == nil || !got.Status.LastSeen.Time.Equal(later) ||
+		!shellyv1alpha1.DiscoveryReady(got) || got.Status.Model != changed.Info.Model ||
+		got.Status.App != changed.Info.App || got.Status.Gen != 3 || got.Annotations[acceptDiscovery] != "" {
+		t.Fatal("verified firmware change did not converge")
+	}
+	if err := s.record(ctx, later, []Found{original}); err == nil {
+		t.Fatal("acceptance was reused for a different change")
+	}
+	mustRecord(t, s, later, changed)
+	if !shellyv1alpha1.DiscoveryReady(read()) {
+		t.Fatal("recorded identity did not recover automatically")
+	}
+}
+
+func TestWaitForOneDiscoveryIdentity(t *testing.T) {
+	s := newTestSweeper(t)
+	now := time.Now()
+	name := strings.Repeat("f", 12)
+	original := answer(addrA, name)
+	original.Info.App, original.Info.Model = "", ""
+	mustRecord(t, s, now, original)
+	app, model := answer(addrA, name), answer(addrA, name)
+	app.Info.Model = ""
+	model.Info.App = ""
+	for _, found := range [][]Found{
+		{original, answer(addrB, name)},
+		{answer(addrB, name), answer(addrC, name)},
+		{app},
+		{model},
+	} {
+		if err := s.record(t.Context(), now.Add(time.Minute), found); err == nil {
+			t.Fatal("expected a discovery conflict")
+		}
+		var dev shellyv1alpha1.ShellyDevice
+		key := client.ObjectKey{Namespace: s.Namespace, Name: name}
+		if err := s.Client.Get(t.Context(), key, &dev); err != nil {
+			t.Fatal(err)
+		}
+		if shellyv1alpha1.DiscoveryReady(&dev) || dev.Status.App != "" || dev.Status.Model != "" || dev.Status.Address != addrA {
+			t.Fatal("expected matching to wait and the recorded identity to stay in place")
+		}
+		now = now.Add(2 * time.Minute)
+		mustRecord(t, s, now, original)
+		dev = shellyv1alpha1.ShellyDevice{}
+		if err := s.Client.Get(t.Context(), key, &dev); err != nil {
+			t.Fatal(err)
+		}
+		if !shellyv1alpha1.DiscoveryReady(&dev) {
+			t.Fatal("expected a single matching observation to restore readiness")
+		}
+	}
+}
+
+// The positive answer was collected before the disable, but record reads
+// the new object after the remaining probes finish.
+func TestDelayedSweepAfterAuthDisable(t *testing.T) {
+	s := newTestSweeper(t)
+	name := strings.Repeat("a", 12)
+	f := answer(addrA, name)
+	f.Info.AuthEnabled = true
+	mustRecord(t, s, time.Now().Add(-time.Minute), f)
+	dev := &shellyv1alpha1.ShellyDevice{}
+	key := client.ObjectKey{Namespace: s.Namespace, Name: name}
+	if err := s.Client.Get(t.Context(), key, dev); err != nil {
+		t.Fatal(err)
+	}
+	shellyv1alpha1.ConfirmAuthDisabled(dev)
+	if err := s.Client.Status().Update(t.Context(), dev); err != nil {
+		t.Fatal(err)
+	}
+	disabled := meta.FindStatusCondition(dev.Status.Conditions, shellyv1alpha1.ConditionAuthRequired)
+	if disabled == nil || disabled.LastTransitionTime.IsZero() {
+		t.Fatal("expected a recorded auth transition")
+	}
+	at := disabled.LastTransitionTime.Truncate(time.Second)
+	for _, started := range []time.Time{at.Add(-time.Second), at.Add(time.Millisecond)} {
+		mustRecord(t, s, started, f)
+		st := statusOf(t, s, name)
+		if st.AuthEnabled || shellyv1alpha1.AuthRequired(&st) {
+			t.Fatal("an earlier sweep restored enrollment")
+		}
+	}
+	mustRecord(t, s, at.Add(time.Second), f)
+	f.Info.AuthEnabled = false
+	mustRecord(t, s, at.Add(2*time.Second), f)
+	st := statusOf(t, s, name)
+	if st.AuthEnabled || !shellyv1alpha1.AuthRequired(&st) {
+		t.Fatal("expected a subsequent observation to establish enrollment again")
 	}
 }

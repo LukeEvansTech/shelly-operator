@@ -7,11 +7,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 )
@@ -22,8 +24,8 @@ import (
 const dataKey = "config.yaml"
 
 // Reconciler maintains the exporter's device-list ConfigMap from the
-// current set of online ShellyDevices. Any relevant device event
-// re-renders; the write is skipped when nothing changed.
+// current set of approved online ShellyDevices. It skips the write
+// when the rendered inventory is unchanged.
 type Reconciler struct {
 	client.Client
 	// Reader performs the ConfigMap read uncached so the manager's cache
@@ -87,8 +89,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 	return ctrl.Result{}, nil
 }
 
-// SetupWithManager triggers on device lifecycle and reachability changes
-// only (lastSeen refreshes from the sweeper don't re-render). The
+func inventoryChanged(oldDev, newDev *shellyv1alpha1.ShellyDevice) bool {
+	a, b := oldDev.Spec.Approval, newDev.Spec.Approval
+	return oldDev.Status.Online != newDev.Status.Online ||
+		oldDev.Status.Address != newDev.Status.Address ||
+		oldDev.Status.DeviceID != newDev.Status.DeviceID ||
+		shellyv1alpha1.DiscoveryReady(oldDev) != shellyv1alpha1.DiscoveryReady(newDev) ||
+		(a == nil) != (b == nil) || (a != nil && b != nil && *a != *b)
+}
+
+// enqueueInitialInventory queues a namespace-wide render even when no
+// device can trigger one. Workers process the request after cache sync.
+func enqueueInitialInventory(_ context.Context, queue workqueue.TypedRateLimitingInterface[ctrl.Request]) error {
+	queue.Add(ctrl.Request{})
+	return nil
+}
+
+// SetupWithManager renders at startup and on lifecycle, approval and
+// identity changes (lastSeen refreshes do not re-render). The
 // reconcile ignores the request key, so per-device keys just provide
 // workqueue coalescing.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -99,12 +117,12 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			if !ok1 || !ok2 {
 				return false
 			}
-			return oldDev.Status.Online != newDev.Status.Online ||
-				oldDev.Status.Address != newDev.Status.Address
+			return inventoryChanged(oldDev, newDev)
 		},
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("exporterfeed").
 		For(&shellyv1alpha1.ShellyDevice{}, builder.WithPredicates(relevant)).
+		WatchesRawSource(source.Func(enqueueInitialInventory)).
 		Complete(r)
 }

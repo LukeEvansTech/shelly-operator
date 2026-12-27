@@ -21,7 +21,7 @@ func TestMarkStale(t *testing.T) {
 		f := Found{Host: host, Info: &shelly.DeviceInfo{
 			ID: "dev-" + mac, MAC: mac, Model: "SNPL-00112UK", App: "PlusPlugUK", Gen: 2,
 		}}
-		if err := applyDevice(ctx, k8sClient, ns, seen, f); err != nil {
+		if err := applyDevice(ctx, k8sClient, ns, seen, f, true); err != nil {
 			t.Fatal(err)
 		}
 	}

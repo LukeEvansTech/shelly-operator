@@ -53,11 +53,18 @@ func TestReconcileRespectsDeadlineDelayOnWatch(t *testing.T) {
 		t.Fatal("expected the lookup error")
 	}
 	reader.readErr = nil
+	// The watch reports an offline device while its retry is delayed.
+	key := deviceKey{object: req.NamespacedName, uid: "unit"}
+	r.deviceClient(key, "device", "")
 	if result, err := r.Reconcile(t.Context(), req); err != nil || result.RequeueAfter != 90*time.Second {
 		t.Fatalf("early watch: %+v %v", result, err)
 	}
+	if len(r.clients) != 0 {
+		t.Fatal("an early watch should still retire the offline session")
+	}
+	r.deviceClient(key, "device", "")
 	reader.removed = true
-	if _, err := r.Reconcile(t.Context(), req); err != nil || len(r.deadlines.entries) != 0 {
-		t.Fatal("deletion must retire the delay")
+	if _, err := r.Reconcile(t.Context(), req); err != nil || len(r.deadlines.entries) != 0 || len(r.clients) != 0 {
+		t.Fatal("deletion must retire the delay and the session")
 	}
 }

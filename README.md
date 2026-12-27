@@ -74,6 +74,50 @@ kubectl get shellydevices -n <namespace> -o json | jq '{
 kubectl apply --server-side --field-manager=device-approval -f approvals.json
 ```
 
+### Accepting a firmware identity change
+
+When several addresses report the same device, discovery warns and keeps
+the recorded address if it still answers. Multiple claims or a changed
+model, app or generation set the `DiscoveryConflict` condition. An empty
+model or app is a recorded value too. Profile selection and live reads wait
+until a single answer matches again. A device can age offline while its
+identity is in doubt.
+
+For an intentional change, verify the device and all five new values
+independently. Add this annotation to the existing ShellyDevice, replacing
+the placeholders and using the verified numeric generation.
+
+```yaml
+metadata:
+  annotations:
+    shelly.thirdimpact.io/accept-discovery: >-
+      {"deviceID":"<id>","address":"<host>","model":"<model>","app":"<app>","gen":3}
+```
+
+The next sweep with a single matching answer consumes the annotation,
+refreshes the labels and status, and keeps the spec. This is a one-time
+operation. Remove an unused annotation if the device reverts. If a status
+write conflicts after consumption, verify the values again before repeating
+the step. A changed ID or address still needs its own `spec.approval`.
+
+### Device authentication
+
+The operator checks the approved device ID and the object name derived from
+the MAC before each RPC attempt. The digest realm must equal the full ID.
+Once authentication has been observed or enrollment starts, the
+`AuthRequired` status condition persists across sweeps and restarts.
+The separate `status.authEnabled` field still reports the latest observation.
+A confirmed disable through the profile sets `AuthRequired` to false.
+Discovery uses the sweep start time to order observations. A sweep started
+before the disable or in the same second cannot restore the requirement.
+A later positive observation establishes it again.
+
+If enrollment is interrupted or the device is reset, confirm its identity
+and restore authentication on the device using the profile credential.
+The operator requires a fresh challenge before changing auth or Wi-Fi
+settings on an enrolled device. After a Wi-Fi write it starts a new session
+for the verification read.
+
 ### WiFi migration
 
 `spec.config.wifi` manages the device's client networks: `sta` (primary)
@@ -236,8 +280,13 @@ Key values (see `charts/shelly-operator/values.yaml` for the full list):
 
 - `discovery.cidrs`: IPv4 subnets swept for Shelly devices. Empty list
   disables discovery.
-- `exporterConfigMap`: name of the ConfigMap rendered as a device-list
-  feed for shelly_exporter. Empty string disables the feed.
+- `exporterConfigMap` selects the ConfigMap for shelly_exporter. An empty
+  string disables the feed. The operator renders it at startup, even with no
+  devices, and refreshes it on approval, identity and reachability changes.
+  Each entry pairs a host with its approved `expectedDeviceID`. Only approved
+  online devices appear. As with dashboard reads, the feed waits for discovery
+  to confirm the identity and labels. If online devices report different IDs
+  at one host, that host stays out until the reports agree.
 - `dashboard.enabled` / `dashboard.bind`: the read-only dashboard
   (default off; `:8090` when on).
 
@@ -249,10 +298,15 @@ Discovered devices start in `PendingApproval`: see
 Devices from an earlier version have no `spec.approval`. After the upgrade
 they all show `PendingApproval`: drift checks, enforcement, and
 operator-started firmware updates and reboots stop until you approve them.
-The devices keep their current configuration and keep working, and discovery
-and the exporter feed go on as before. `shelly_device_in_sync` reads 0 and
+Devices retain their current configuration and discovery continues.
+`shelly_device_in_sync` reads 0 and
 `shelly_device_in_sync_reason` carries `PendingApproval` in the meantime, so
 expect alerts on those series.
+
+If the feed is enabled, upgrade the exporter to a version that checks
+`expectedDeviceID` before upgrading the operator. Arrange for the exporter
+to restart when the ConfigMap changes, including when approval is withdrawn.
+Devices leave the inventory until approved.
 
 1. Update the CRDs first, from a checkout of the new version. `helm upgrade`
    does not do it, and without the new CRD the API server drops the new

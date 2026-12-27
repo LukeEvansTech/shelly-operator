@@ -11,15 +11,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
+	"github.com/LukeEvansTech/shelly-operator/internal/shelly/shellytest"
 )
 
-// createDashDevice creates an approved ShellyDevice. Its id is the object name.
+// createDashDevice creates an approved ShellyDevice. Use the configured fixture ID.
 func createDashDevice(t *testing.T, ns, mac, addr string, online bool, matchedProfile string, drifted []string) {
 	t.Helper()
 	ctx := context.Background()
-	id := shellyv1alpha1.DeviceObjectName(mac)
+	name := shellyv1alpha1.DeviceObjectName(mac)
+	id := shellytest.FixtureID(addr, name)
 	dev := &shellyv1alpha1.ShellyDevice{
-		Namespace: ns, Name: id,
+		Namespace: ns, Name: name,
 		Labels: shellyv1alpha1.DeviceLabels("SNPL-00112UK", "PlusPlugUK", 2),
 		Spec: shellyv1alpha1.ShellyDeviceSpec{
 			Approval: &shellyv1alpha1.DeviceApproval{DeviceID: id, Address: addr},

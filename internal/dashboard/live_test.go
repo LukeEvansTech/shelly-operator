@@ -73,16 +73,19 @@ func TestLiveReadsShareSlots(t *testing.T) {
 			t.Fatal("expected a live read in each slot")
 		}
 	}
+	// Each slot checks the MAC before the Secret lookup and the full
+	// identity before the RPC. A busy request must do neither.
+	const probesPerRead = 2
 	code, body := get(t, s, "/device/"+name)
 	if code != http.StatusOK || !strings.Contains(body, "Live reads busy") ||
-		!strings.Contains(body, name) || probes.Load() != maxLiveReads ||
+		!strings.Contains(body, name) || probes.Load() != probesPerRead*maxLiveReads ||
 		calls.Load() != maxLiveReads || reader.secrets.Load() != maxLiveReads {
 		t.Error("expected only stored status while busy")
 	}
 	unblock()
 	wg.Wait()
 	get(t, s, "/device/"+name)
-	if probes.Load() != maxLiveReads+1 || calls.Load() != maxLiveReads+1 || len(s.live) != 0 {
+	if probes.Load() != probesPerRead*(maxLiveReads+1) || calls.Load() != maxLiveReads+1 || len(s.live) != 0 {
 		t.Error("failed reads must release their slots")
 	}
 }
@@ -120,5 +123,37 @@ func TestLiveSlotReleasedOnCancellation(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("read continued after cancellation")
+	}
+}
+
+func TestLiveReadChecksIDAfterSecretLookup(t *testing.T) {
+	ns, name := newNamespace(t), strings.Repeat("c", 12)
+	s := newServer(ns)
+	reader := &liveReader{Reader: s.Reader}
+	s.Reader = reader
+	var probes, calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/shelly" {
+			calls.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		probes.Add(1)
+		id := name
+		if reader.secrets.Load() > 0 {
+			id = "other"
+		}
+		_, _ = fmt.Fprintf(w, `{"id":%q,"mac":%q,"gen":2}`, id, name)
+	}))
+	defer srv.Close()
+	createDashDevice(t, ns, name, hostOf(srv.URL), true, "plugs", nil)
+	createDashProfile(t, ns, shellyv1alpha1.ProfileConfig{
+		Auth: &shellyv1alpha1.AuthSection{
+			PasswordSecretRef: &shellyv1alpha1.SecretKeyRef{Name: "fixture", Key: "value"},
+		},
+	})
+	code, _ := get(t, s, "/device/"+name)
+	if code != http.StatusOK || probes.Load() != 2 || reader.secrets.Load() != 1 || calls.Load() != 0 || len(s.live) != 0 {
+		t.Fatal("expected a changed ID to stop the RPC and release the slot")
 	}
 }

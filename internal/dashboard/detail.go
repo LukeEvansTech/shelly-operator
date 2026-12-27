@@ -56,6 +56,11 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		// A controller condition can include upstream error text.
 		view.Message = c.Reason
 	}
+	if !shellyv1alpha1.DiscoveryReady(&dev) {
+		view.Message = appendMsg(view.Message, "Waiting for discovery to confirm the device identity and labels.")
+		render(w, deviceTmpl, view)
+		return
+	}
 
 	var profiles shellyv1alpha1.ShellyProfileList
 	if err := s.Client.List(ctx, &profiles, client.InNamespace(s.Namespace)); err != nil {
@@ -81,6 +86,8 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
+		// Check the MAC before reading a Secret. The client checks the full
+		// identity again after the lookup, immediately before each send.
 		if err := fleet.VerifyDevice(ctx, s.HTTP, dev.Status.Address, dev.Status.MAC); err != nil {
 			view.Message = appendMsg(view.Message, diagnostic("Device identity check failed.", err))
 			live = false
@@ -91,7 +98,10 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		if pwErr != nil {
 			view.Message = appendMsg(view.Message, diagnostic("Password secret unavailable.", pwErr))
 		}
-		c := shelly.NewDeviceClient(dev.Status.Address, dev.Name, password, s.HTTP)
+		c := shelly.NewDeviceClient(dev.Spec.Approval.Address, dev.Name, dev.Spec.Approval.DeviceID, password, s.HTTP)
+		if shellyv1alpha1.AuthRequired(&dev.Status) {
+			c.RequireAuth()
+		}
 		if actual, err := c.GetConfig(ctx); err == nil {
 			desired := drift.Render(profile.Spec.Config, name, actual)
 			findings, diffErr := drift.Diff(desired, actual)
@@ -151,6 +161,9 @@ func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
 	}
 	counts := map[string]int{}
 	for i := range devs.Items {
+		if !shellyv1alpha1.DiscoveryReady(&devs.Items[i]) {
+			continue
+		}
 		if p, _ := drift.MatchProfile(&devs.Items[i], profiles.Items); p != nil {
 			counts[p.Name]++
 		}

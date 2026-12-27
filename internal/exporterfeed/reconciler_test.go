@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
@@ -18,10 +19,12 @@ func createFeedDevice(t *testing.T, ns, mac, addr string, online bool) {
 	dev := &shellyv1alpha1.ShellyDevice{
 		Namespace: ns, Name: shellyv1alpha1.DeviceObjectName(mac),
 	}
+	dev.Labels = shellyv1alpha1.DeviceLabels("", "", 0)
+	dev.Spec.Approval = &shellyv1alpha1.DeviceApproval{DeviceID: dev.Name, Address: addr}
 	if err := k8sClient.Create(ctx, dev); err != nil {
 		t.Fatal(err)
 	}
-	dev.Status = shellyv1alpha1.ShellyDeviceStatus{Address: addr, MAC: mac, Online: online}
+	dev.Status = shellyv1alpha1.ShellyDeviceStatus{Address: addr, MAC: mac, DeviceID: dev.Name, Online: online}
 	if err := k8sClient.Status().Update(ctx, dev); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +37,7 @@ func feedReconcile(t *testing.T, r *Reconciler, ns string) *corev1.ConfigMap {
 		t.Fatal(err)
 	}
 	var cm corev1.ConfigMap
-	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "shelly-exporter-config"}, &cm); err != nil {
+	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: r.ConfigMapName}, &cm); err != nil {
 		t.Fatal(err)
 	}
 	return &cm
@@ -92,5 +95,78 @@ func TestFeedRestoresTamperedConfigMap(t *testing.T) {
 	cm = feedReconcile(t, r, ns)
 	if cm.Data["config.yaml"] == "tampered" {
 		t.Error("reconcile must restore the rendered config")
+	}
+}
+
+func TestApprovalOnlyChangesRewriteFeed(t *testing.T) {
+	ns := newNamespace(t)
+	name := strings.Repeat("a", 12)
+	createFeedDevice(t, ns, name, t.Name(), true)
+	r := &Reconciler{Client: k8sClient, Reader: k8sClient, Namespace: ns, ConfigMapName: "shelly-exporter-config"}
+	first := feedReconcile(t, r, ns)
+	if !strings.Contains(first.Data[dataKey], "expectedDeviceID: "+name) {
+		t.Fatal("expected the initial approved identity")
+	}
+	var dev shellyv1alpha1.ShellyDevice
+	if err := k8sClient.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: name}, &dev); err != nil {
+		t.Fatal(err)
+	}
+	approval := dev.Spec.Approval
+	dev.Spec.Approval = nil
+	if err := k8sClient.Update(t.Context(), &dev); err != nil {
+		t.Fatal(err)
+	}
+	removed := feedReconcile(t, r, ns)
+	if !strings.Contains(removed.Data[dataKey], "devices: []") || removed.ResourceVersion == first.ResourceVersion {
+		t.Fatal("withdrawn device still listed")
+	}
+	dev.Spec.Approval = approval
+	if err := k8sClient.Update(t.Context(), &dev); err != nil {
+		t.Fatal(err)
+	}
+	if restored := feedReconcile(t, r, ns); restored.Data[dataKey] != first.Data[dataKey] {
+		t.Fatal("approval did not restore inventory")
+	}
+	dev.Status.DeviceID = "replacement"
+	if err := k8sClient.Status().Update(t.Context(), &dev); err != nil {
+		t.Fatal(err)
+	}
+	if changed := feedReconcile(t, r, ns); !strings.Contains(changed.Data[dataKey], "devices: []") {
+		t.Fatal("identity change did not remove the device")
+	}
+}
+
+func TestInitialInventoryWithEmptyFleet(t *testing.T) {
+	ns := newNamespace(t)
+	r := &Reconciler{Client: k8sClient, Reader: k8sClient, Namespace: ns, ConfigMapName: "inventory"}
+	cm := &corev1.ConfigMap{
+		Namespace: ns, Name: r.ConfigMapName,
+		Data: map[string]string{dataKey: "previous inventory"},
+	}
+	if err := k8sClient.Create(t.Context(), cm); err != nil {
+		t.Fatal(err)
+	}
+	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
+	defer q.ShutDown()
+	if err := enqueueInitialInventory(t.Context(), q); err != nil || q.Len() != 1 {
+		t.Fatalf("expected one initial inventory request, got %d, err %v", q.Len(), err)
+	}
+	req, shutdown := q.Get()
+	if shutdown {
+		t.Fatal("inventory queue shut down before startup")
+	}
+	defer q.Done(req)
+	if _, err := r.Reconcile(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	key := types.NamespacedName{Namespace: ns, Name: r.ConfigMapName}
+	if err := k8sClient.Get(t.Context(), key, cm); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cm.Data[dataKey], "devices: []") {
+		t.Fatal("expected an empty initial inventory")
+	}
+	if next := feedReconcile(t, r, ns); next.ResourceVersion != cm.ResourceVersion {
+		t.Fatal("an unchanged empty inventory should not be rewritten")
 	}
 }

@@ -25,6 +25,9 @@ func sameApproval(start, current *shellyv1alpha1.ShellyDevice) bool {
 		fleet.Approved(current) && shellyv1alpha1.DiscoveryReady(current)
 }
 
+// A failed API read can carry the same URL error as a device transport failure.
+var errApprovalRead = errors.New("reading device approval")
+
 // Read directly before sending a request or merging results after a conflict.
 func (r *ShellyDeviceReconciler) currentDevice(ctx context.Context, start *shellyv1alpha1.ShellyDevice) (*shellyv1alpha1.ShellyDevice, error) {
 	if r.Reader == nil {
@@ -32,7 +35,7 @@ func (r *ShellyDeviceReconciler) currentDevice(ctx context.Context, start *shell
 	}
 	var current shellyv1alpha1.ShellyDevice
 	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(start), &current); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errApprovalRead, err)
 	}
 	if !sameApproval(start, &current) || shellyv1alpha1.DeviceObjectName(current.Status.MAC) != start.Name {
 		return nil, fleet.ErrOtherDevice

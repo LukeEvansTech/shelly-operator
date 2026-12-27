@@ -356,7 +356,7 @@ func (r *ShellyDeviceReconciler) runEnforce(
 			// A transport failure can follow a network move. If we received
 			// a reply, preserve any validation or device error instead.
 			_, transportFailure := errors.AsType[*url.Error](applyErr)
-			if transportFailure && slices.Contains(applied, sectionWifi) {
+			if transportFailure && !errors.Is(applyErr, errApprovalRead) && slices.Contains(applied, sectionWifi) {
 				res, err := r.finish(ctx, dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonWifiApplied,
 					withWarnings(fmt.Sprintf("wifi configuration applied; device no longer reachable at %s -- it may have moved networks; discovery will update the address when it reappears (ensure --discovery-cidrs covers the new subnet), then approve the new address", addr), warns), nil, profile.Name)
 				return findings, res, err, true

@@ -734,7 +734,7 @@ func TestDelayedSweepAfterAuthDisable(t *testing.T) {
 	if disabled == nil || disabled.LastTransitionTime.IsZero() {
 		t.Fatal("expected a recorded auth transition")
 	}
-	at := disabled.LastTransitionTime.Time.Truncate(time.Second)
+	at := disabled.LastTransitionTime.Truncate(time.Second)
 	for _, started := range []time.Time{at.Add(-time.Second), at.Add(time.Millisecond)} {
 		mustRecord(t, s, started, f)
 		st := statusOf(t, s, name)

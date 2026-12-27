@@ -53,6 +53,19 @@ jobs:
       - name: Helm lint
         run: helm lint charts/shelly-operator
 
+      - name: Check dashboard and metrics peers
+        run: |
+          policy() {
+            helm template test charts/shelly-operator --show-only templates/networkpolicy.yaml \
+              --set dashboard.enabled=true,dashboard.networkPolicy.enabled=true,metrics.enabled=true "$@" |
+              yq -o=json '.spec.ingress'
+          }
+          policy | jq -e '. == []'
+          policy --set 'dashboard.networkPolicy.metricsFrom[0].podSelector.matchLabels.app=monitor' |
+            jq -e 'length == 1 and .[0].ports[0].port == 8080 and .[0].from == [{"podSelector":{"matchLabels":{"app":"monitor"}}}]'
+          policy --set 'dashboard.networkPolicy.from[0].podSelector.matchLabels.app=proxy' |
+            jq -e 'length == 1 and .[0].ports[0].port == 8090 and .[0].from == [{"podSelector":{"matchLabels":{"app":"proxy"}}}]'
+
       # Regenerate CRDs from the Go API types and fail if the copies bundled
       # in the chart, or the JSON schemas built from them, have drifted from
       # the committed sources. status --porcelain also catches new files.

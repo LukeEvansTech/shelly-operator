@@ -268,11 +268,16 @@ external health probes before enabling this one.
 
 ## Install (Helm)
 
-The chart and image are published to GHCR on each release:
+The chart and image are published to GHCR on each release. Set
+`CHART_VERSION` to a published chart version without the leading `v`.
+This example switches the dashboard off explicitly across chart versions.
+To enable it, check which dashboard settings your chosen chart and image
+support.
 
 ```sh
 helm install shelly-operator oci://ghcr.io/lukeevanstech/charts/shelly-operator \
-  --version 0.1.0 \
+  --version "${CHART_VERSION:?Set CHART_VERSION to a released version}" \
+  --set dashboard.enabled=false \
   --namespace shelly-operator --create-namespace \
   --set 'discovery.cidrs={10.32.8.0/24}'
 ```

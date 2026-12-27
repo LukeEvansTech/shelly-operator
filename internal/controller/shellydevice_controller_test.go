@@ -2164,15 +2164,15 @@ func TestReconcileStampsAvailableFirmwareOnAuthedDevice(t *testing.T) {
 	}
 }
 
-// createRebootProfile is createEnforceProfile with the opt-in reboot flag set.
-func createRebootProfile(t *testing.T, ns string, mode string, reboot bool, cfg shellyv1alpha1.ProfileConfig) {
+// createRebootProfile opts a profile into reboots in the given mode.
+func createRebootProfile(t *testing.T, ns, mode string, cfg shellyv1alpha1.ProfileConfig) {
 	t.Helper()
 	p := &shellyv1alpha1.ShellyProfile{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plugs"},
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector:           &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelApp: "PlusPlugUK"}},
 			Mode:               mode,
-			RebootWhenRequired: reboot,
+			RebootWhenRequired: true,
 			Config:             cfg,
 		},
 	}
@@ -2294,7 +2294,7 @@ func TestRebootPrecedesInventory(t *testing.T) {
 		t.Fatal(err)
 	}
 	createPasswordSecret(t, ns, t.Name())
-	createRebootProfile(t, ns, shellyv1alpha1.ModeEnforce, true, shellyv1alpha1.ProfileConfig{
+	createRebootProfile(t, ns, shellyv1alpha1.ModeEnforce, shellyv1alpha1.ProfileConfig{
 		System: &shellyv1alpha1.SystemSection{EcoMode: new(true)},
 		Auth: &shellyv1alpha1.AuthSection{
 			Enable:            new(true),
@@ -2378,7 +2378,7 @@ func TestRebootWhenRequiredOptedIn(t *testing.T) {
 	srv := shellytest.New(fake)
 	defer srv.Close()
 	createDevice(t, ns, "AABBCCDDEE92", hostOf(srv.URL), true, false, "")
-	createRebootProfile(t, ns, shellyv1alpha1.ModeEnforce, true, shellyv1alpha1.ProfileConfig{
+	createRebootProfile(t, ns, shellyv1alpha1.ModeEnforce, shellyv1alpha1.ProfileConfig{
 		System: &shellyv1alpha1.SystemSection{EcoMode: new(true)},
 	})
 
@@ -2412,7 +2412,7 @@ func TestNoRebootInObserveMode(t *testing.T) {
 	srv := shellytest.New(fake)
 	defer srv.Close()
 	createDevice(t, ns, "AABBCCDDEE93", hostOf(srv.URL), true, false, "")
-	createRebootProfile(t, ns, shellyv1alpha1.ModeObserve, true, shellyv1alpha1.ProfileConfig{
+	createRebootProfile(t, ns, shellyv1alpha1.ModeObserve, shellyv1alpha1.ProfileConfig{
 		System: &shellyv1alpha1.SystemSection{EcoMode: new(true)},
 	})
 
@@ -2433,7 +2433,7 @@ func TestNoRebootWhenDeviceIsNotAsking(t *testing.T) {
 	srv := shellytest.New(fake)
 	defer srv.Close()
 	createDevice(t, ns, "AABBCCDDEE94", hostOf(srv.URL), true, false, "")
-	createRebootProfile(t, ns, shellyv1alpha1.ModeEnforce, true, shellyv1alpha1.ProfileConfig{
+	createRebootProfile(t, ns, shellyv1alpha1.ModeEnforce, shellyv1alpha1.ProfileConfig{
 		System: &shellyv1alpha1.SystemSection{EcoMode: new(true)},
 	})
 

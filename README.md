@@ -203,8 +203,27 @@ spec:
 
 A missing Secret, a missing key and a missing label all give the same
 message, and the device's `InSync` condition is Unknown/`CredentialsError`
-until the reference resolves. Label existing Secrets before you upgrade
-from a release that did not need the label.
+until the reference resolves.
+
+#### Before upgrading to a release that requires the label
+
+Start with every profile in each device namespace. A list of labelled
+Secrets alone cannot identify missing labels. Set `NAMESPACE` to the
+namespace to check and list the references without reading Secret values.
+
+```sh
+kubectl get shellyprofiles -n "${NAMESPACE:?Set NAMESPACE first}" -o json | jq -r '
+  .items[] as $p | $p.spec.config |
+  [.auth.passwordSecretRef, .wifi.sta.passSecretRef, .wifi.sta1.passSecretRef][] |
+  select(. != null) | [$p.metadata.namespace, $p.metadata.name, .name, .key] | @tsv'
+```
+
+For each row, confirm that the named Secret exists in that namespace,
+has the label `shelly.thirdimpact.io/credential=true` and includes the
+requested key in its data. Compare key names only. If a Secret is generated,
+update the target template and verify the resulting Secret before upgrading.
+A missing requirement in any of the three references stops configuration
+checks for devices using that profile.
 
 ### Device UI (LED ring, night mode, button)
 

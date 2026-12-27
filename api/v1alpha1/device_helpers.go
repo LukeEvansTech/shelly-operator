@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+
 	"github.com/LukeEvansTech/shelly-operator/internal/identity"
 )
 
@@ -76,4 +78,22 @@ func DeviceLabels(model, app string, gen int32) map[string]string {
 		LabelApp:   sanitizeLabelValue(app),
 		LabelGen:   strconv.Itoa(int(gen)),
 	}
+}
+
+// ConditionDiscoveryConflict pauses matching during an identity change.
+const ConditionDiscoveryConflict = "DiscoveryConflict"
+
+// DiscoveryReady checks for a pending change or a partial label update.
+// Registry and user labels remain available to profile selectors.
+func DiscoveryReady(dev *ShellyDevice) bool {
+	st := &dev.Status
+	if meta.IsStatusConditionTrue(st.Conditions, ConditionDiscoveryConflict) {
+		return false
+	}
+	for key, want := range DeviceLabels(st.Model, st.App, st.Gen) {
+		if got, ok := dev.Labels[key]; !ok || got != want {
+			return false
+		}
+	}
+	return true
 }

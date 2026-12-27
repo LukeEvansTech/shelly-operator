@@ -9,8 +9,10 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -39,6 +41,7 @@ const maxDevices = 1024
 type Sweeper struct {
 	Client    client.Client
 	Reader    client.Reader // direct API reader for current device state
+	Recorder  record.EventRecorder
 	Namespace string
 
 	CIDRs      []string // IPv4 CIDRs to sweep
@@ -176,9 +179,10 @@ func (s *Sweeper) record(ctx context.Context, now time.Time, found []Found) erro
 		}
 		isNew := err != nil
 
-		f, err := settle(name, dev.Status.Address, claims[name])
-		if err != nil {
-			errs = append(errs, err)
+		f, conflict := settle(name, dev.Status.Address, claims[name])
+		if conflict != nil {
+			s.warnConflict(&dev, isNew)
+			errs = append(errs, conflict)
 		}
 		if f == nil {
 			continue
@@ -194,7 +198,7 @@ func (s *Sweeper) record(ctx context.Context, now time.Time, found []Found) erro
 			}
 			created++
 		}
-		if err := applyDevice(ctx, s.Client, s.Namespace, now, *f); err != nil {
+		if err := applyDevice(ctx, s.Client, s.Namespace, now, *f, conflict == nil); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -216,6 +220,21 @@ func (s *Sweeper) record(ctx context.Context, now time.Time, found []Found) erro
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// Emit one fixed-size event per group. Stable messages let the recorder
+// aggregate repeats, including new identities without a device object.
+func (s *Sweeper) warnConflict(dev *shellyv1alpha1.ShellyDevice, isNew bool) {
+	if s.Recorder == nil {
+		return
+	}
+	const reason = shellyv1alpha1.ConditionDiscoveryConflict
+	if isNew {
+		ns := &corev1.ObjectReference{Kind: "Namespace", APIVersion: "v1", Name: s.Namespace, Namespace: s.Namespace}
+		s.Recorder.Event(ns, corev1.EventTypeWarning, reason, "Several addresses reported one new device. Creation deferred.")
+		return
+	}
+	s.Recorder.Event(dev, corev1.EventTypeWarning, reason, "Several addresses reported this device. Keeping its recorded address.")
 }
 
 // groupByDevice groups found by the object name of the reported MAC. The

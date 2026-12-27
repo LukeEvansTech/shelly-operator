@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
+	"github.com/LukeEvansTech/shelly-operator/internal/discovery"
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly/shellytest"
 )
 
@@ -2821,5 +2822,35 @@ func TestUpdateRunsBeforeEnforcement(t *testing.T) {
 		if strings.HasSuffix(c.Method, ".SetConfig") {
 			t.Errorf("wrote %s in the same cycle as a firmware update", c.Method)
 		}
+	}
+}
+
+func TestWaitForDiscoveryStatus(t *testing.T) {
+	ns := newNamespace(t)
+	name := strings.Repeat("c", 12)
+	fake := &shellytest.Device{ID: name, MAC: name, Gen: 2, App: "PlusPlugUK", Model: "SNPL-00112UK"}
+	srv := shellytest.New(fake)
+	defer srv.Close()
+	dev := createDevice(t, ns, name, hostOf(srv.URL), true, false, "plugs")
+	createProfile(t, ns, shellyv1alpha1.ProfileConfig{})
+	dev.Labels[shellyv1alpha1.LabelRoom] = "room"
+	dev.Labels[shellyv1alpha1.LabelModel] = "changed"
+	if err := k8sClient.Update(t.Context(), dev); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := newReconciler()
+	r.Reader = nil // no name map read until status and labels agree
+	got := reconcile(t, r, ns, name)
+	if len(fake.RecordedCalls()) != 0 || got.Status.MatchedProfile != "" {
+		t.Fatal("selected a profile during a partial update")
+	}
+	s := &discovery.Sweeper{Client: k8sClient, Namespace: ns, ExtraHosts: []string{hostOf(srv.URL)}}
+	if err := s.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.Reader = k8sClient
+	reconcile(t, r, ns, name)
+	if len(fake.RecordedCalls()) == 0 {
+		t.Fatal("registry label prevented recovery")
 	}
 }

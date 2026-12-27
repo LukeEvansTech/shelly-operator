@@ -2,11 +2,13 @@ package discovery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -14,16 +16,12 @@ import (
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 )
 
-// applyDevice returns nil only after saving the observed address.
-// It records a probe result as a ShellyDevice: creates the object
-// on first sight, refreshes selector labels if identity changed, and
-// updates the discovery-owned status fields. Spec is never touched -- it
-// belongs to users. Status fields owned by other controllers (e.g. future
-// conditions) are deliberately left alone, which is why fields are set
-// individually rather than replacing the whole struct.
-// f.Info must be non-nil with a non-empty MAC; the prober guarantees this.
-// availableFirmware is only written when the sweep's Sys.GetStatus read succeeded (nil keeps the previous value).
-func applyDevice(ctx context.Context, c client.Client, namespace string, now time.Time, f Found) error {
+// applyDevice returns nil only after saving the observed address. It creates
+// a ShellyDevice on first sight and repairs missing or stale selector labels.
+// Only a single matching observation can consume a verified identity change.
+// Spec and status fields owned by other controllers are left alone.
+// f.Info must be non-nil with a non-empty MAC. The prober guarantees this.
+func applyDevice(ctx context.Context, c client.Client, namespace string, now time.Time, f Found, unique bool) error {
 	name := shellyv1alpha1.DeviceObjectName(f.Info.MAC)
 	labels := shellyv1alpha1.DeviceLabels(f.Info.Model, f.Info.App, int32(f.Info.Gen))
 
@@ -40,7 +38,16 @@ func applyDevice(ctx context.Context, c client.Client, namespace string, now tim
 	case err != nil:
 		return fmt.Errorf("discovery: get %s: %w", name, err)
 	default:
-		if !hasLabels(dev.Labels, labels) {
+		changed := identityChanged(&dev.Status, f)
+		if changed {
+			if !unique || !acceptsChange(&dev, f) {
+				return recordConflict(ctx, c, &dev)
+			}
+			// Consume acceptance with the label update. If a concurrent
+			// write prevents the status update, require fresh acceptance.
+			delete(dev.Annotations, acceptDiscovery)
+		}
+		if changed || !hasLabels(dev.Labels, labels) {
 			if dev.Labels == nil {
 				dev.Labels = map[string]string{}
 			}
@@ -51,6 +58,7 @@ func applyDevice(ctx context.Context, c client.Client, namespace string, now tim
 		}
 	}
 
+	meta.RemoveStatusCondition(&dev.Status.Conditions, shellyv1alpha1.ConditionDiscoveryConflict)
 	dev.Status.Address = f.Host
 	dev.Status.DeviceID = f.Info.ID
 	dev.Status.MAC = f.Info.MAC
@@ -75,9 +83,51 @@ func applyDevice(ctx context.Context, c client.Client, namespace string, now tim
 // hasLabels reports whether have contains every key/value in want.
 func hasLabels(have, want map[string]string) bool {
 	for k, v := range want {
-		if have[k] != v {
+		if got, ok := have[k]; !ok || got != v {
 			return false
 		}
 	}
 	return true
+}
+
+const acceptDiscovery = "shelly.thirdimpact.io/accept-discovery"
+
+func identityChanged(st *shellyv1alpha1.ShellyDeviceStatus, f Found) bool {
+	return (st.Model != "" && st.Model != f.Info.Model) ||
+		(st.App != "" && st.App != f.Info.App) ||
+		(st.Gen != 0 && st.Gen != int32(f.Info.Gen))
+}
+
+// Acceptance is for one verified observation, independent of approval for
+// configuration. Require all five fields, including any empty display names.
+func acceptsChange(dev *shellyv1alpha1.ShellyDevice, f Found) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(dev.Annotations[acceptDiscovery]), &fields) != nil || len(fields) != 5 {
+		return false
+	}
+	for k, want := range map[string]string{
+		"deviceID": f.Info.ID, "address": f.Host, "model": f.Info.Model, "app": f.Info.App,
+	} {
+		var got *string
+		if json.Unmarshal(fields[k], &got) != nil || got == nil || *got != want {
+			return false
+		}
+	}
+	var gen int
+	return json.Unmarshal(fields["gen"], &gen) == nil && gen == f.Info.Gen
+}
+
+func recordConflict(ctx context.Context, c client.Client, dev *shellyv1alpha1.ShellyDevice) error {
+	if meta.SetStatusCondition(&dev.Status.Conditions, metav1.Condition{
+		Type:               shellyv1alpha1.ConditionDiscoveryConflict,
+		Status:             metav1.ConditionTrue,
+		Reason:             "IdentityChanged",
+		Message:            "Verify the new model, app and generation before setting the accept-discovery annotation.",
+		ObservedGeneration: dev.Generation,
+	}) {
+		if err := c.Status().Update(ctx, dev); err != nil {
+			return fmt.Errorf("discovery: record identity change for %s: %w", dev.Name, err)
+		}
+	}
+	return fmt.Errorf("discovery: identity differs from the recorded model, app or generation for %s", dev.Name)
 }

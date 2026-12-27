@@ -2,13 +2,16 @@ package discovery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
@@ -553,5 +556,119 @@ func TestDiscoveryRemembersAuth(t *testing.T) {
 		if st.AuthEnabled || !shellyv1alpha1.AuthRequired(&st) {
 			t.Fatal("the latest observation must not erase enrollment")
 		}
+	}
+}
+
+func TestConflictingClaimsEmitOneWarning(t *testing.T) {
+	name := strings.Repeat("c", 12)
+	inBothOrders(t, []Found{answer(addrA, name), answer(addrB, name)}, func(t *testing.T, found []Found) {
+		s := newTestSweeper(t)
+		rec := record.NewFakeRecorder(4)
+		s.Recorder = rec
+		check := func() {
+			t.Helper()
+			if s.record(t.Context(), time.Now(), found) == nil || len(rec.Events) != 1 {
+				t.Fatal("expected one conflict event")
+			}
+			if event := <-rec.Events; !strings.HasPrefix(event, "Warning DiscoveryConflict ") || len(event) > 160 {
+				t.Errorf("unexpected warning: %s", event)
+			}
+		}
+		check()
+		if len(deviceNames(t, s)) != 0 {
+			t.Fatal("ambiguous new device recorded")
+		}
+		mustRecord(t, s, time.Now(), answer(addrB, name))
+		check()
+		if statusOf(t, s, name).Address != addrB {
+			t.Fatal("recorded address changed")
+		}
+	})
+}
+
+func TestVerifiedFirmwareChangeAfterExpiry(t *testing.T) {
+	ctx, now := t.Context(), time.Now().Truncate(time.Second)
+	s := newTestSweeper(t)
+	name := strings.Repeat("e", 12)
+	original := answer(addrA, name)
+	original.Info.AuthEnabled = true
+	mustRecord(t, s, now, original)
+	key := client.ObjectKey{Namespace: s.Namespace, Name: name}
+	read := func() *shellyv1alpha1.ShellyDevice {
+		t.Helper()
+		var dev shellyv1alpha1.ShellyDevice
+		if err := s.Client.Get(ctx, key, &dev); err != nil {
+			t.Fatal(err)
+		}
+		return &dev
+	}
+	dev := read()
+	dev.Labels[shellyv1alpha1.LabelRoom] = "room"
+	dev.Spec.ProfileRef = "pinned"
+	dev.Spec.Approval = &shellyv1alpha1.DeviceApproval{DeviceID: original.Info.ID, Address: addrA}
+	if err := s.Client.Update(ctx, dev); err != nil {
+		t.Fatal(err)
+	}
+
+	changed := answer(addrA, name)
+	changed.Info.Model, changed.Info.App, changed.Info.Gen = "next", "PlusPlugUKv2", 3
+	later := now.Add(time.Hour)
+	reject := func(found ...Found) {
+		t.Helper()
+		if err := s.record(ctx, later, found); err == nil {
+			t.Fatal("expected conflict")
+		}
+		got := read()
+		if shellyv1alpha1.DiscoveryReady(got) || got.Status.LastSeen == nil || !got.Status.LastSeen.Time.Equal(now) ||
+			got.Status.App != original.Info.App || got.Labels[shellyv1alpha1.LabelApp] != original.Info.App {
+			t.Fatal("conflicting observation affected profile selection or freshness")
+		}
+	}
+	reject(changed)
+	if err := markStale(ctx, s.Client, s.Namespace, later.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if read().Status.Online {
+		t.Fatal("expected stale device")
+	}
+
+	accept := func(address string) {
+		t.Helper()
+		value, err := json.Marshal(map[string]any{
+			"deviceID": changed.Info.ID, "address": address,
+			"model": changed.Info.Model, "app": changed.Info.App, "gen": changed.Info.Gen,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		current := read()
+		current.Annotations = map[string]string{acceptDiscovery: string(value)}
+		if err := s.Client.Update(ctx, current); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accept(addrB)
+	reject(changed)
+	accept(addrA)
+	reject(changed, answer(addrB, name))
+	mustRecord(t, s, later, changed)
+	got := read()
+	if got.UID != dev.UID || !reflect.DeepEqual(got.Spec, dev.Spec) || got.Labels[shellyv1alpha1.LabelRoom] != "room" {
+		t.Fatal("lost the original object, spec or registry labels")
+	}
+	if got.Status.AuthEnabled || !shellyv1alpha1.AuthRequired(&got.Status) {
+		t.Fatal("expected the new observation to retain the enrollment requirement")
+	}
+	if !got.Status.Online || got.Status.LastSeen == nil || !got.Status.LastSeen.Time.Equal(later) ||
+		!shellyv1alpha1.DiscoveryReady(got) || got.Status.Model != changed.Info.Model ||
+		got.Status.App != changed.Info.App || got.Status.Gen != 3 || got.Annotations[acceptDiscovery] != "" {
+		t.Fatal("verified firmware change did not converge")
+	}
+	if err := s.record(ctx, later, []Found{original}); err == nil {
+		t.Fatal("acceptance was reused for a different change")
+	}
+	mustRecord(t, s, later, changed)
+	if !shellyv1alpha1.DiscoveryReady(read()) {
+		t.Fatal("recorded identity did not recover automatically")
 	}
 }

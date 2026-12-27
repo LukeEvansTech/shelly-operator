@@ -74,6 +74,31 @@ kubectl get shellydevices -n <namespace> -o json | jq '{
 kubectl apply --server-side --field-manager=device-approval -f approvals.json
 ```
 
+### Accepting a firmware identity change
+
+When several addresses report the same device, discovery warns and keeps
+the recorded address if it still answers. A changed model, app or generation
+sets the `DiscoveryConflict` condition. Profile selection and live reads
+wait, and the device can age offline. A return to the recorded values
+recovers automatically.
+
+For an intentional change, verify the device and all five new values
+independently. Add this annotation to the existing ShellyDevice, replacing
+the placeholders and using the verified numeric generation.
+
+```yaml
+metadata:
+  annotations:
+    shelly.thirdimpact.io/accept-discovery: >-
+      {"deviceID":"<id>","address":"<host>","model":"<model>","app":"<app>","gen":3}
+```
+
+The next sweep with a single matching answer consumes the annotation,
+refreshes the labels and status, and keeps the spec. This is a one-time
+operation. Remove an unused annotation if the device reverts. If a status
+write conflicts after consumption, verify the values again before repeating
+the step. A changed ID or address still needs its own `spec.approval`.
+
 ### Device authentication
 
 The operator checks the approved device ID and the object name derived from

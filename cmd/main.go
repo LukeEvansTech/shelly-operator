@@ -319,6 +319,7 @@ func main() {
 			os.Exit(1)
 		}
 		if err := mgr.Add(&discovery.Sweeper{
+			Recorder:  mgr.GetEventRecorderFor("shelly-discovery"), //nolint:staticcheck
 			Client:    mgr.GetClient(),
 			Reader:    mgr.GetAPIReader(),
 			Namespace: deviceNamespace,

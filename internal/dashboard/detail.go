@@ -56,6 +56,11 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		// A controller condition can include upstream error text.
 		view.Message = c.Reason
 	}
+	if !shellyv1alpha1.DiscoveryReady(&dev) {
+		view.Message = appendMsg(view.Message, "Waiting for discovery to confirm the device identity and labels.")
+		render(w, deviceTmpl, view)
+		return
+	}
 
 	var profiles shellyv1alpha1.ShellyProfileList
 	if err := s.Client.List(ctx, &profiles, client.InNamespace(s.Namespace)); err != nil {
@@ -156,6 +161,9 @@ func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
 	}
 	counts := map[string]int{}
 	for i := range devs.Items {
+		if !shellyv1alpha1.DiscoveryReady(&devs.Items[i]) {
+			continue
+		}
 		if p, _ := drift.MatchProfile(&devs.Items[i], profiles.Items); p != nil {
 			counts[p.Name]++
 		}

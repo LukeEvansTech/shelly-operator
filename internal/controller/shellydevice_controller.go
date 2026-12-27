@@ -165,6 +165,11 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 
+	// A label update and its status update can arrive separately.
+	if !shellyv1alpha1.DiscoveryReady(&dev) {
+		return ctrl.Result{RequeueAfter: r.jitter()}, nil
+	}
+
 	inventoryStart := r.inventoryTarget(&dev)
 	var profiles shellyv1alpha1.ShellyProfileList
 	if err := r.List(ctx, &profiles, client.InNamespace(dev.Namespace)); err != nil {
@@ -864,6 +869,7 @@ func (r *ShellyDeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			// Only the status fields this controller consumes; lastSeen
 			// refreshes from the sweeper must not re-trigger reconciles.
 			return oldDev.Status.Online != newDev.Status.Online ||
+				shellyv1alpha1.DiscoveryReady(oldDev) != shellyv1alpha1.DiscoveryReady(newDev) ||
 				oldDev.Status.Address != newDev.Status.Address ||
 				oldDev.Status.DeviceID != newDev.Status.DeviceID ||
 				oldDev.Status.AuthEnabled != newDev.Status.AuthEnabled ||

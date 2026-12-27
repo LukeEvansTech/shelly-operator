@@ -72,6 +72,13 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 
 	// Live diff only when reachable and governed by a profile.
 	if dev.Status.Online && dev.Status.Address != "" && profile != nil {
+		release := s.tryLiveRead()
+		if release == nil {
+			view.Message = appendMsg(view.Message, "Live reads busy. Showing stored status.")
+			render(w, deviceTmpl, view)
+			return
+		}
+		defer release()
 		password, pwErr := fleet.ResolvePassword(ctx, s.Reader, dev.Namespace, profile.Spec.Config.Auth)
 		if pwErr != nil {
 			view.Message = appendMsg(view.Message, diagnostic("Password secret unavailable.", pwErr))
@@ -108,6 +115,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		} else {
 			view.Message = appendMsg(view.Message, diagnostic("Live config fetch failed.", err))
 		}
+		release()
 	}
 
 	render(w, deviceTmpl, view)

@@ -73,6 +73,8 @@ type ShellyDeviceReconciler struct {
 	// Interval is the steady-state requeue (jittered, +/-10%); default 5m.
 	Interval time.Duration
 
+	deadlines deadlineHistory
+
 	// UpdateSpacing is the minimum gap between two operator-initiated
 	// firmware updates anywhere in the fleet; default 2m. See updateIfAvailable.
 	UpdateSpacing time.Duration
@@ -98,10 +100,19 @@ type deviceClientEntry struct {
 }
 
 // Reconcile checks one device for drift against its matched profile.
-func (r *ShellyDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *ShellyDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, runErr error) {
 	var dev shellyv1alpha1.ShellyDevice
+	waiting := false
+	defer func() {
+		result, runErr = r.deadlines.finish(ctx, req.NamespacedName, dev.UID, r.interval(), result, runErr, waiting)
+	}()
 	if err := r.Get(ctx, req.NamespacedName, &dev); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+
+	if wait, skip := r.deadlines.beforeRun(req.NamespacedName, dev.UID, !dev.DeletionTimestamp.IsZero()); skip {
+		waiting = true
+		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 
 	if err := r.trimLegacyStatus(ctx, &dev); err != nil {
@@ -750,12 +761,16 @@ func (r *ShellyDeviceReconciler) stampRegistry(ctx context.Context, dev *shellyv
 	return nil
 }
 
+func (r *ShellyDeviceReconciler) interval() time.Duration {
+	if r.Interval <= 0 {
+		return 5 * time.Minute
+	}
+	return r.Interval
+}
+
 // jitter spreads requeues +/-10% so 46 devices don't thunder in lockstep.
 func (r *ShellyDeviceReconciler) jitter() time.Duration {
-	d := r.Interval
-	if d <= 0 {
-		d = 5 * time.Minute
-	}
+	d := r.interval()
 	return time.Duration(float64(d) * (0.9 + 0.2*rand.Float64()))
 }
 

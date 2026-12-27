@@ -58,7 +58,12 @@ func applyDevice(ctx context.Context, c client.Client, namespace string, now tim
 		}
 	}
 
-	meta.RemoveStatusCondition(&dev.Status.Conditions, shellyv1alpha1.ConditionDiscoveryConflict)
+	if unique {
+		meta.RemoveStatusCondition(&dev.Status.Conditions, shellyv1alpha1.ConditionDiscoveryConflict)
+	} else {
+		// Continue refreshing the recorded address without resuming matching.
+		markAmbiguous(&dev)
+	}
 	dev.Status.Address = f.Host
 	dev.Status.DeviceID = f.Info.ID
 	dev.Status.MAC = f.Info.MAC
@@ -66,11 +71,7 @@ func applyDevice(ctx context.Context, c client.Client, namespace string, now tim
 	dev.Status.App = f.Info.App
 	dev.Status.Gen = int32(f.Info.Gen)
 	dev.Status.Firmware = f.Info.Firmware
-	// Preserve both the first positive report and pre-upgrade enrollment.
-	if dev.Status.AuthEnabled || f.Info.AuthEnabled {
-		shellyv1alpha1.RememberAuth(&dev)
-	}
-	dev.Status.AuthEnabled = f.Info.AuthEnabled
+	shellyv1alpha1.ObserveAuth(&dev, now, f.Info.AuthEnabled)
 	dev.Status.DeviceName = f.Info.Name
 	dev.Status.Online = true
 	dev.Status.LastSeen = &metav1.Time{Time: now}
@@ -93,8 +94,11 @@ func hasLabels(have, want map[string]string) bool {
 const acceptDiscovery = "shelly.thirdimpact.io/accept-discovery"
 
 func identityChanged(st *shellyv1alpha1.ShellyDeviceStatus, f Found) bool {
-	return (st.Model != "" && st.Model != f.Info.Model) ||
-		(st.App != "" && st.App != f.Info.App) ||
+	// An observation can have empty display fields. They still contribute
+	// to the selector labels after the first completed sweep.
+	observed := st.LastSeen != nil
+	return ((observed || st.Model != "") && st.Model != f.Info.Model) ||
+		((observed || st.App != "") && st.App != f.Info.App) ||
 		(st.Gen != 0 && st.Gen != int32(f.Info.Gen))
 }
 
@@ -130,4 +134,14 @@ func recordConflict(ctx context.Context, c client.Client, dev *shellyv1alpha1.Sh
 		}
 	}
 	return fmt.Errorf("discovery: identity differs from the recorded model, app or generation for %s", dev.Name)
+}
+
+func markAmbiguous(dev *shellyv1alpha1.ShellyDevice) bool {
+	return meta.SetStatusCondition(&dev.Status.Conditions, metav1.Condition{
+		Type:               shellyv1alpha1.ConditionDiscoveryConflict,
+		Status:             metav1.ConditionTrue,
+		Reason:             "MultipleClaims",
+		Message:            "Waiting for one address to report this device.",
+		ObservedGeneration: dev.Generation,
+	})
 }

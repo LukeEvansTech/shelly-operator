@@ -138,11 +138,12 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	if (c.bound || c.password != "") && (c.name == "" || c.deviceID == "") {
 		return &AuthError{Host: c.host}
 	}
-	payload, err := json.Marshal(rpcRequest{ID: 1, Method: method, Params: params})
+	request := rpcRequest{ID: 1, Method: method, Params: params}
+	payload, err := json.Marshal(request)
 	if err != nil {
 		return err
 	}
-	secretWrite := method == "Shelly.SetAuth" || method == "Wifi.SetConfig"
+	secretWrite := method == setAuthMethod || method == "Wifi.SetConfig"
 	resp, err := c.postRetrying(ctx, payload, secretWrite)
 	if err != nil {
 		if authErr, ok := errors.AsType[*AuthError](err); ok {
@@ -166,6 +167,12 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	}
 	if rr.Error != nil {
 		return fmt.Errorf("shelly: %s %s: %w", method, c.host, rr.Error)
+	}
+	// SetAuth returns an explicit null result on success. A missing
+	// result or a reply to a different call cannot confirm the change.
+	if method == setAuthMethod && (rr.ID != request.ID || string(rr.Result) != "null") {
+		c.invalid.Store(true)
+		return fmt.Errorf("shelly: %s %s: unconfirmed auth change", method, c.host)
 	}
 	if result != nil && len(rr.Result) > 0 {
 		if err := json.Unmarshal(rr.Result, result); err != nil {

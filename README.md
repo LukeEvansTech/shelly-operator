@@ -77,10 +77,11 @@ kubectl apply --server-side --field-manager=device-approval -f approvals.json
 ### Accepting a firmware identity change
 
 When several addresses report the same device, discovery warns and keeps
-the recorded address if it still answers. A changed model, app or generation
-sets the `DiscoveryConflict` condition. Profile selection and live reads
-wait, and the device can age offline. A return to the recorded values
-recovers automatically.
+the recorded address if it still answers. Multiple claims or a changed
+model, app or generation set the `DiscoveryConflict` condition. An empty
+model or app is a recorded value too. Profile selection and live reads wait
+until a single answer matches again. A device can age offline while its
+identity is in doubt.
 
 For an intentional change, verify the device and all five new values
 independently. Add this annotation to the existing ShellyDevice, replacing
@@ -106,7 +107,10 @@ the MAC before each RPC attempt. The digest realm must equal the full ID.
 Once authentication has been observed or enrollment starts, the
 `AuthRequired` status condition persists across sweeps and restarts.
 The separate `status.authEnabled` field still reports the latest observation.
-A successful explicit disable through the profile clears the requirement.
+A confirmed disable through the profile sets `AuthRequired` to false.
+Discovery uses the sweep start time to order observations. A sweep started
+before the disable or in the same second cannot restore the requirement.
+A later positive observation establishes it again.
 
 If enrollment is interrupted or the device is reset, confirm its identity
 and restore authentication on the device using the profile credential.

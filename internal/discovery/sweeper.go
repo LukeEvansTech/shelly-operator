@@ -185,6 +185,11 @@ func (s *Sweeper) record(ctx context.Context, now time.Time, found []Found) erro
 			errs = append(errs, conflict)
 		}
 		if f == nil {
+			if !isNew && markAmbiguous(&dev) {
+				if err := s.Client.Status().Update(ctx, &dev); err != nil {
+					errs = append(errs, fmt.Errorf("discovery: record multiple claims for %s: %w", name, err))
+				}
+			}
 			continue
 		}
 		if isNew {

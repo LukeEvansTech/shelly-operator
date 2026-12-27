@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"k8s.io/apimachinery/pkg/api/meta"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,6 +23,11 @@ func (r *ShellyDeviceReconciler) readConfig(ctx context.Context, dev *shellyv1al
 	}
 	if hadAuth || shellyv1alpha1.AuthRequired(&dev.Status) {
 		c.RequireAuth()
+	}
+	// Discovery may report auth off while a previous challenge is still
+	// cached. Ask for a new challenge before accepting that device's config.
+	if c.RequiresAuth() && !dev.Status.AuthEnabled {
+		c.ForgetChallenge()
 	}
 	actual, err := c.GetConfig(ctx)
 	// Capture existing enrollment, including a challenge learned during a
@@ -109,16 +114,41 @@ func (r *ShellyDeviceReconciler) applyAuth(ctx context.Context, c *shelly.Client
 		return err
 	}
 
-	// Persist immediately, before another write or the post-apply read.
-	next := dev.DeepCopy()
-	next.Status.AuthEnabled = enable
-	if !enable {
-		meta.RemoveStatusCondition(&next.Status.Conditions, shellyv1alpha1.ConditionAuthRequired)
-	}
-	if err := r.Status().Update(ctx, next); err != nil {
+	// Retry only the status write, never the device change.
+	if err := r.saveAuthChange(ctx, dev, enable); err != nil {
 		r.dropClient(c)
 		return fmt.Errorf("recording auth change: %w", err)
 	}
-	*dev = *next
 	return nil
+}
+
+func (r *ShellyDeviceReconciler) saveAuthChange(ctx context.Context, dev *shellyv1alpha1.ShellyDevice, enable bool) error {
+	next := dev.DeepCopy()
+	for attempt := 0; ; attempt++ {
+		if enable {
+			next.Status.AuthEnabled = true
+			shellyv1alpha1.RememberAuth(next)
+		} else {
+			shellyv1alpha1.ConfirmAuthDisabled(next)
+		}
+		err := r.Status().Update(ctx, next)
+		if err == nil {
+			*dev = *next
+			return nil
+		}
+		if attempt >= 2 || !apierrors.IsConflict(err) {
+			return err
+		}
+		// Merge into the current object, never an informer copy or a
+		// replacement that happens to have the same name.
+		next = &shellyv1alpha1.ShellyDevice{}
+		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(dev), next); err != nil {
+			return err
+		}
+		if next.UID != dev.UID || !next.DeletionTimestamp.IsZero() || !fleet.Approved(next) ||
+			next.Status.Address != dev.Status.Address || next.Status.DeviceID != dev.Status.DeviceID ||
+			shellyv1alpha1.DeviceObjectName(next.Status.MAC) != dev.Name {
+			return fleet.ErrOtherDevice
+		}
+	}
 }

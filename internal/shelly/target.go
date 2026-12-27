@@ -47,6 +47,19 @@ func (c *Client) ProbeIdentity(ctx context.Context) (*DeviceInfo, error) {
 	}
 	if info.AuthEnabled {
 		c.RequireAuth()
+	} else if c.RequiresAuth() {
+		// An off report can arrive here before the next sweep. A new
+		// challenge may still be answered, but never reuse a signed session.
+		c.mu.Lock()
+		used := c.auth != nil && c.auth.nc > 0
+		if used {
+			c.auth = nil
+		}
+		c.mu.Unlock()
+		if used {
+			c.invalid.Store(true)
+			return nil, &AuthError{Host: c.host}
+		}
 	}
 	return info, nil
 }

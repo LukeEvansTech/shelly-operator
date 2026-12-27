@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/LukeEvansTech/shelly-operator/internal/discovery"
 	"github.com/LukeEvansTech/shelly-operator/internal/drift"
 	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
+	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly/shellytest"
 )
 
@@ -176,6 +178,130 @@ func TestEnrollmentSurvivesRediscoveryAndRestart(t *testing.T) {
 	for _, call := range replacement.RecordedCalls() {
 		if call.Method != "Shelly.GetConfig" {
 			t.Fatalf("unexpected call after rediscovery: %s", call.Method)
+		}
+	}
+}
+
+func TestRediscoveryWithCachedChallenge(t *testing.T) {
+	ns, name := newNamespace(t), strings.Repeat("d", 12)
+	pw := strings.Repeat("p", 8)
+	device := func(password string) *shellytest.Device {
+		return &shellytest.Device{ID: name, MAC: name, Gen: 2, Model: "SNPL-00112UK", App: "PlusPlugUK", Password: password}
+	}
+	first, second := device(pw), device("")
+	original, other := shellytest.New(first), shellytest.New(second)
+	defer original.Close()
+	defer other.Close()
+	var changed atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if changed.Load() {
+			other.Config.Handler.ServeHTTP(w, req)
+			return
+		}
+		original.Config.Handler.ServeHTTP(w, req)
+	}))
+	defer srv.Close()
+	addr := hostOf(srv.URL)
+	createDevice(t, ns, name, addr, true, false, "")
+	createPasswordSecret(t, ns, pw)
+	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
+		Auth: &shellyv1alpha1.AuthSection{
+			Enable:            new(true),
+			PasswordSecretRef: &shellyv1alpha1.SecretKeyRef{Name: "device-admin", Key: "password"},
+		},
+	})
+	r, _ := newReconciler()
+	s := &discovery.Sweeper{Client: k8sClient, Namespace: ns, ExtraHosts: []string{addr}}
+	if err := s.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got := reconcile(t, r, ns, name)
+	if inSyncReason(got) != shellyv1alpha1.ReasonInSync || len(r.clients) != 1 || first.Challenges() != 1 {
+		t.Fatal("expected a cached session")
+	}
+	changed.Store(true)
+	if err := s.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got = reconcile(t, r, ns, name)
+	if got.Status.AuthEnabled || !shellyv1alpha1.AuthRequired(&got.Status) || inSyncReason(got) != shellyv1alpha1.ReasonAuthRequired {
+		t.Fatal("expected the new observation to require a fresh challenge")
+	}
+	if calls := second.RecordedCalls(); len(calls) != 1 || calls[0].Method != "Shelly.GetConfig" {
+		t.Fatal("expected only a config read")
+	}
+}
+
+// Commit a concurrent discovery update between the confirmed RPC and
+// the first status write, forcing an actual resourceVersion conflict.
+type disableConflictClient struct {
+	client.Client
+	moved    bool
+	injected bool
+}
+
+func (c *disableConflictClient) Status() client.SubResourceWriter {
+	return disableConflictWriter{SubResourceWriter: c.Client.Status(), source: c}
+}
+
+type disableConflictWriter struct {
+	client.SubResourceWriter
+	source *disableConflictClient
+}
+
+func (w disableConflictWriter) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+	if !w.source.injected {
+		w.source.injected = true
+		var current shellyv1alpha1.ShellyDevice
+		if err := w.source.Get(ctx, client.ObjectKeyFromObject(obj), &current); err != nil {
+			return err
+		}
+		current.Status.Firmware = "newer"
+		if w.source.moved {
+			current.Status.DeviceID = "different"
+		}
+		if err := w.SubResourceWriter.Update(ctx, &current); err != nil {
+			return err
+		}
+	}
+	return w.SubResourceWriter.Update(ctx, obj, opts...)
+}
+
+func TestDisableStatusConflict(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		ctx := t.Context()
+		name, pw := strings.Repeat("d", 12), strings.Repeat("p", 8)
+		fake := &shellytest.Device{ID: name, MAC: name, Gen: 2, Password: pw}
+		srv := shellytest.New(fake)
+		defer srv.Close()
+		addr := hostOf(srv.URL)
+		dev := createDevice(t, newNamespace(t), name, addr, true, false, "")
+		dev.Status.AuthEnabled = true
+		shellyv1alpha1.RememberAuth(dev)
+		if err := k8sClient.Status().Update(ctx, dev); err != nil {
+			t.Fatal(err)
+		}
+		r, _ := newReconciler()
+		writer := &disableConflictClient{Client: k8sClient, moved: moved}
+		r.Client = writer
+		c := shelly.NewDeviceClient(addr, name, name, pw, srv.Client())
+		err := r.applyAuth(ctx, c, dev, false, pw)
+		if (err != nil) != moved || !writer.injected || fake.AuthEnabled() {
+			t.Fatalf("unexpected disable outcome after conflict, moved=%v: %v", moved, err)
+		}
+		calls := fake.RecordedCalls()
+		if len(calls) != 2 || calls[0].Method != "Shelly.GetConfig" || calls[1].Method != "Shelly.SetAuth" {
+			t.Fatal("expected one challenged read and one auth change")
+		}
+		var got shellyv1alpha1.ShellyDevice
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(dev), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Status.Firmware != "newer" || got.Status.AuthEnabled != moved || shellyv1alpha1.AuthRequired(&got.Status) != moved {
+			t.Fatal("expected to preserve concurrent status and clear only the matching device")
+		}
+		if !moved && !meta.IsStatusConditionFalse(got.Status.Conditions, shellyv1alpha1.ConditionAuthRequired) {
+			t.Fatal("missing confirmed disable transition")
 		}
 	}
 }

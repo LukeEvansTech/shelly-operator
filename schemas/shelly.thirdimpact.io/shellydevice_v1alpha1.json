@@ -15,6 +15,27 @@
     "spec": {
       "description": "ShellyDeviceSpec holds human-set overrides. The discovery sweeper never\nwrites spec; it is reserved for users (via the fleet repo) to influence\nhow this device is managed.",
       "properties": {
+        "approval": {
+          "description": "Approval names the device identity the user has approved for\nmanagement. The operator configures the device only while\nstatus.deviceID and status.address both equal the approved values.\nUnset means not approved; discovery never sets it.",
+          "properties": {
+            "address": {
+              "description": "Address is the approved host[:port], equal to status.address, e.g.\n\"10.32.8.38\".",
+              "minLength": 1,
+              "type": "string"
+            },
+            "deviceID": {
+              "description": "DeviceID is the approved device id, equal to status.deviceID, e.g.\n\"shellyplusplugs-3c8a1fec8e3c\".",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "address",
+            "deviceID"
+          ],
+          "type": "object",
+          "additionalProperties": false
+        },
         "displayName": {
           "description": "DisplayName overrides the fleet name map for this device.",
           "type": "string"
@@ -110,6 +131,10 @@
             "type"
           ],
           "x-kubernetes-list-type": "map"
+        },
+        "deviceID": {
+          "description": "DeviceID is the id the device reported in its last probe answer, e.g.\n\"shellyplusplugs-3c8a1fec8e3c\".",
+          "type": "string"
         },
         "deviceName": {
           "description": "DeviceName is the name currently configured on the device itself.",

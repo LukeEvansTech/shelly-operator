@@ -56,6 +56,7 @@ func applyDevice(ctx context.Context, c client.Client, namespace string, now tim
 	}
 
 	dev.Status.Address = f.Host
+	dev.Status.DeviceID = f.Info.ID
 	dev.Status.MAC = f.Info.MAC
 	dev.Status.Model = f.Info.Model
 	dev.Status.App = f.Info.App

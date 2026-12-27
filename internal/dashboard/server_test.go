@@ -13,18 +13,23 @@ import (
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 )
 
+// createDashDevice creates an approved ShellyDevice. Its id is the object name.
 func createDashDevice(t *testing.T, ns, mac, addr string, online bool, matchedProfile string, drifted []string) {
 	t.Helper()
 	ctx := context.Background()
+	id := shellyv1alpha1.DeviceObjectName(mac)
 	dev := &shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: shellyv1alpha1.DeviceObjectName(mac),
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: id,
 			Labels: shellyv1alpha1.DeviceLabels("SNPL-00112UK", "PlusPlugUK", 2)},
+		Spec: shellyv1alpha1.ShellyDeviceSpec{
+			Approval: &shellyv1alpha1.DeviceApproval{DeviceID: id, Address: addr},
+		},
 	}
 	if err := k8sClient.Create(ctx, dev); err != nil {
 		t.Fatal(err)
 	}
 	dev.Status = shellyv1alpha1.ShellyDeviceStatus{
-		Address: addr, MAC: mac, Model: "SNPL-00112UK", App: "PlusPlugUK", Gen: 2,
+		Address: addr, DeviceID: id, MAC: mac, Model: "SNPL-00112UK", App: "PlusPlugUK", Gen: 2,
 		Online: online, MatchedProfile: matchedProfile, DriftedSections: drifted,
 	}
 	status := metav1.ConditionTrue

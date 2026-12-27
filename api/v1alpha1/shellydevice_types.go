@@ -38,6 +38,28 @@ type ShellyDeviceSpec struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	ProfileRef string `json:"profileRef,omitempty"`
+
+	// Approval names the device identity the user has approved for
+	// management. The operator configures the device only while
+	// status.deviceID and status.address both equal the approved values.
+	// Unset means not approved; discovery never sets it.
+	// +optional
+	Approval *DeviceApproval `json:"approval,omitempty"`
+}
+
+// DeviceApproval is the identity a user approved. Both values are copied
+// from the device's status; when either one changes there, the device waits
+// for a new approval.
+type DeviceApproval struct {
+	// DeviceID is the approved device id, equal to status.deviceID, e.g.
+	// "shellyplusplugs-3c8a1fec8e3c".
+	// +kubebuilder:validation:MinLength=1
+	DeviceID string `json:"deviceID"`
+
+	// Address is the approved host[:port], equal to status.address, e.g.
+	// "10.32.8.38".
+	// +kubebuilder:validation:MinLength=1
+	Address string `json:"address"`
 }
 
 // FirmwareUpdateAttempt is one operator-initiated Shelly.Update call.
@@ -74,6 +96,11 @@ type ShellyDeviceStatus struct {
 	// Address is the host[:port] the device last answered a probe at.
 	// +optional
 	Address string `json:"address,omitempty"`
+
+	// DeviceID is the id the device reported in its last probe answer, e.g.
+	// "shellyplusplugs-3c8a1fec8e3c".
+	// +optional
+	DeviceID string `json:"deviceID,omitempty"`
 
 	// MAC as reported by the device (uppercase hex, no separators).
 	// +optional

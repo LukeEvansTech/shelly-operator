@@ -40,23 +40,28 @@ func newReconciler() (*ShellyDeviceReconciler, *record.FakeRecorder) {
 	}, rec
 }
 
-// createDevice creates a ShellyDevice with discovery-like labels/status.
+// createDevice creates an approved ShellyDevice with discovery-like
+// labels/status. Its id is the object name.
 func createDevice(t *testing.T, ns, mac, addr string, online, paused bool, profileRef string) *shellyv1alpha1.ShellyDevice {
 	t.Helper()
 	ctx := context.Background()
+	id := shellyv1alpha1.DeviceObjectName(mac)
 	dev := &shellyv1alpha1.ShellyDevice{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: ns,
-			Name:      shellyv1alpha1.DeviceObjectName(mac),
+			Name:      id,
 			Labels:    shellyv1alpha1.DeviceLabels("SNPL-00112UK", "PlusPlugUK", 2),
 		},
-		Spec: shellyv1alpha1.ShellyDeviceSpec{Paused: paused, ProfileRef: profileRef},
+		Spec: shellyv1alpha1.ShellyDeviceSpec{
+			Paused: paused, ProfileRef: profileRef,
+			Approval: &shellyv1alpha1.DeviceApproval{DeviceID: id, Address: addr},
+		},
 	}
 	if err := k8sClient.Create(ctx, dev); err != nil {
 		t.Fatal(err)
 	}
 	dev.Status = shellyv1alpha1.ShellyDeviceStatus{
-		Address: addr, MAC: mac, Model: "SNPL-00112UK", App: "PlusPlugUK", Gen: 2,
+		Address: addr, DeviceID: id, MAC: mac, Model: "SNPL-00112UK", App: "PlusPlugUK", Gen: 2,
 		Online: online, LastSeen: &metav1.Time{Time: time.Now()},
 	}
 	if err := k8sClient.Status().Update(ctx, dev); err != nil {

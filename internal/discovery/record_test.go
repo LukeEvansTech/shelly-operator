@@ -301,6 +301,31 @@ func TestRecordLimitsDevicesInTotal(t *testing.T) {
 	}
 }
 
+// Simulate a recent owner beyond the first page without creating a large fleet.
+type historicalClient struct{ client.Client }
+
+func (c historicalClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	var options client.ListOptions
+	options.ApplyOptions(opts)
+	if options.Limit > 0 {
+		list.(*shellyv1alpha1.ShellyDeviceList).Items = make([]shellyv1alpha1.ShellyDevice, options.Limit)
+		return nil
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+func TestRecordChecksOwnersBeyondSweepLimit(t *testing.T) {
+	s := newTestSweeper(t)
+	now := time.Now()
+	mustRecord(t, s, now, answer(addrA, "previous"), answer(addrB, "moving"))
+	s.Client = historicalClient{s.Client}
+	s.Reader = s.Client
+	mustRecord(t, s, now.Add(time.Minute), answer(addrA, "moving"))
+	if st := statusOf(t, s, "previous"); st.Online || st.LastSeen == nil || st.LastSeen.Unix() != now.Unix() {
+		t.Errorf("recent owner was missed: %+v", st)
+	}
+}
+
 // A device whose address now answers as another device is offline.
 func TestRecordMarksDisplacedDeviceOffline(t *testing.T) {
 	s := newTestSweeper(t)

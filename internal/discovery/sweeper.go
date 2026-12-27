@@ -184,10 +184,10 @@ func (b *creationBudget) Create(ctx context.Context, obj client.Object, opts ...
 // result does not depend on the order of found, which is the order in which
 // the probes completed.
 func (s *Sweeper) record(ctx context.Context, now time.Time, found []Found) error {
-	// The limit is far above maxDevices, so it cuts the list short only in a
-	// namespace that no longer gets new objects anyway.
+	// Include historical owners even when there are more records than
+	// addresses in one sweep.
 	var known shellyv1alpha1.ShellyDeviceList
-	if err := s.Reader.List(ctx, &known, client.InNamespace(s.Namespace), client.Limit(maxSweepHosts)); err != nil {
+	if err := s.Reader.List(ctx, &known, client.InNamespace(s.Namespace)); err != nil {
 		return fmt.Errorf("discovery: list devices: %w", err)
 	}
 

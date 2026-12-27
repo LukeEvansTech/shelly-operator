@@ -25,7 +25,7 @@
                   "type": "boolean"
                 },
                 "passwordSecretRef": {
-                  "description": "PasswordSecretRef names a Secret (same namespace) and key holding\nthe device admin password. Required to enforce enable=true, and\nused to authenticate to devices that already have auth enabled.",
+                  "description": "PasswordSecretRef names a Secret (same namespace) and key holding\nthe device admin password. Required to enforce enable=true, and\nused to authenticate to devices that already have auth enabled.\nThe Secret must have the label shelly.thirdimpact.io/credential=\"true\".",
                   "properties": {
                     "key": {
                       "description": "Key within the Secret's data holding the value.",
@@ -364,7 +364,7 @@
                       "type": "boolean"
                     },
                     "passSecretRef": {
-                      "description": "PassSecretRef names a Secret (same namespace) and key holding the\nnetwork password. Omit for open networks or to keep whatever\npassword is already stored on the device.",
+                      "description": "PassSecretRef names a Secret (same namespace) and key holding the\nnetwork password. Omit for open networks or to keep whatever\npassword is already stored on the device.\nThe Secret must have the label shelly.thirdimpact.io/credential=\"true\".",
                       "properties": {
                         "key": {
                           "description": "Key within the Secret's data holding the value.",
@@ -405,7 +405,7 @@
                       "type": "boolean"
                     },
                     "passSecretRef": {
-                      "description": "PassSecretRef names a Secret (same namespace) and key holding the\nnetwork password. Omit for open networks or to keep whatever\npassword is already stored on the device.",
+                      "description": "PassSecretRef names a Secret (same namespace) and key holding the\nnetwork password. Omit for open networks or to keep whatever\npassword is already stored on the device.\nThe Secret must have the label shelly.thirdimpact.io/credential=\"true\".",
                       "properties": {
                         "key": {
                           "description": "Key within the Secret's data holding the value.",

@@ -76,15 +76,18 @@ type ShellyDeviceStatus struct {
 	Address string `json:"address,omitempty"`
 
 	// MAC as reported by the device (uppercase hex, no separators).
+	// +kubebuilder:validation:MaxLength=17
 	// +optional
 	MAC string `json:"mac,omitempty"`
 
 	// Model is the device model identifier as reported by the device,
 	// e.g. "SNPL-00112UK".
+	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	Model string `json:"model,omitempty"`
 
 	// App is the device application name, e.g. "PlusPlugUK".
+	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	App string `json:"app,omitempty"`
 
@@ -93,6 +96,7 @@ type ShellyDeviceStatus struct {
 	Gen int32 `json:"gen,omitempty"`
 
 	// Firmware identifier, e.g. "20241011-114449/1.4.4-g6d2a586".
+	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	Firmware string `json:"firmware,omitempty"`
 
@@ -102,6 +106,8 @@ type ShellyDeviceStatus struct {
 	// releases are ignored. Refreshed by the device controller, which
 	// holds the profile's password: Sys.GetStatus needs credentials on
 	// an auth-enabled device, so the discovery sweeper cannot read it.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[0-9A-Za-z._-]{1,64}$`
 	// +optional
 	AvailableFirmware string `json:"availableFirmware,omitempty"`
 
@@ -131,6 +137,7 @@ type ShellyDeviceStatus struct {
 	LastFirmwareUpdate *FirmwareUpdateAttempt `json:"lastFirmwareUpdate,omitempty"`
 
 	// DeviceName is the name currently configured on the device itself.
+	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	DeviceName string `json:"deviceName,omitempty"`
 

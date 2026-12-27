@@ -46,6 +46,24 @@ var deviceLabels = []string{"mac", "name", "room", "appliance"}
 
 // Metric descriptions shared across all Collect calls (created once).
 var (
+	descRegistryRead = prometheus.NewDesc(
+		"shelly_registry_read_success",
+		"1 if the configured registry was read successfully this scrape, 0 if using fallback data",
+		nil, nil,
+	)
+
+	descRegisteredReady = prometheus.NewDesc(
+		"shelly_registered_device_ready",
+		"1 if the registered device is present, online and reports auth enabled, 0 otherwise",
+		deviceLabels, nil,
+	)
+
+	descRegisteredAuth = prometheus.NewDesc(
+		"shelly_registered_device_auth_enabled",
+		"1 if the online registered device reports auth enabled, 0 otherwise",
+		deviceLabels, nil,
+	)
+
 	descOnline = prometheus.NewDesc(
 		"shelly_device_online",
 		"1 if the device is online (answers discovery sweeps), 0 otherwise",
@@ -132,6 +150,9 @@ func NewDeviceCollector(reader, registryReader client.Reader, namespace, registr
 // Describe implements prometheus.Collector. It sends the descriptors for all
 // gauge families to the channel.
 func (c *DeviceCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- descRegistryRead
+	ch <- descRegisteredReady
+	ch <- descRegisteredAuth
 	ch <- descOnline
 	ch <- descInSync
 	ch <- descInSyncReason
@@ -152,7 +173,12 @@ func (c *DeviceCollector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 
-	registry := c.readRegistry(ctx)
+	registry, fresh := c.readRegistry(ctx)
+	if c.registryName != "" && c.registryReader != nil {
+		ch <- prometheus.MustNewConstMetric(descRegistryRead, prometheus.GaugeValue, boolToFloat(fresh))
+		collectRegistered(ch, registry, list.Items)
+	}
+
 	for i := range list.Items {
 		dev := &list.Items[i]
 		mac, name, room, appliance := labelValues(dev, registry)
@@ -180,6 +206,35 @@ func (c *DeviceCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
+// collectRegistered joins by object name, including entries discovery has
+// never observed. Use registry labels even when a device disappears.
+func collectRegistered(ch chan<- prometheus.Metric, registry fleet.Registry, devices []shellyv1alpha1.ShellyDevice) {
+	online := make(map[string]bool, len(devices))
+	for i := range devices {
+		dev := &devices[i]
+		if dev.Status.Online {
+			online[dev.Name] = dev.Status.AuthEnabled
+		}
+	}
+	for key := range registry {
+		entry, err := registry.Entry(key)
+		if err != nil {
+			entry = fleet.RegistryEntry{}
+		}
+		name := entry.Name
+		if name == "" {
+			name = key
+		}
+		auth, present := online[key]
+		ch <- prometheus.MustNewConstMetric(descRegisteredReady, prometheus.GaugeValue,
+			boolToFloat(present && auth), key, name, entry.Room, entry.Type)
+		if present {
+			ch <- prometheus.MustNewConstMetric(descRegisteredAuth, prometheus.GaugeValue,
+				boolToFloat(auth), key, name, entry.Room, entry.Type)
+		}
+	}
+}
+
 // updateRefused reports a refusal that still matters: the last attempt was
 // refused AND its target is still the pending version. A refusal for a
 // version that has since been installed or superseded reads 0.
@@ -192,7 +247,7 @@ func updateRefused(dev *shellyv1alpha1.ShellyDevice) bool {
 // fails it returns the last registry that was read, which is empty before the
 // first successful read, rather than failing the scrape. A missing ConfigMap is
 // a successful read of an empty registry, so it replaces the kept one.
-func (c *DeviceCollector) readRegistry(ctx context.Context) fleet.Registry {
+func (c *DeviceCollector) readRegistry(ctx context.Context) (fleet.Registry, bool) {
 	ctx, cancel := context.WithTimeout(ctx, registryReadTimeout)
 	defer cancel()
 
@@ -204,7 +259,7 @@ func (c *DeviceCollector) readRegistry(ctx context.Context) fleet.Registry {
 	if err == nil {
 		c.lastRegistry = registry
 	}
-	return c.lastRegistry
+	return c.lastRegistry, err == nil
 }
 
 // labelValues returns the mac, name, room and appliance label values for a

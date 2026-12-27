@@ -14,13 +14,65 @@ discovery (`--discovery-cidrs`); `ShellyProfile` CRD with drift detection
 and enforce-mode correction (safest-first apply, auth password rollout
 from Secrets, non-convergence damping); the shelly_exporter device-list
 ConfigMap feed (`--exporter-configmap`); and a read-only dashboard
-(`--dashboard-bind`, default :8090) showing fleet state, per-device drift
+(`--dashboard-bind`, off by default) showing fleet state, per-device drift
 diffs, and profile matching; and wifi management (`spec.config.wifi` with
 sta/sta1 networks and passwords from Secrets); firmware auto-update; and
 switch, system, BLE, and plug-UI/LED sections. MQTT credentials are not
 implemented.
 
 ## Description
+
+### Device approval
+
+The operator configures a device only after you approve it. Discovery
+records every device it finds, with the ID and address the device answered
+with, and leaves `spec.approval` unset. Until you set it, the `InSync`
+condition is Unknown/`PendingApproval`, the operator and the dashboard send
+the device no RPC calls, and no registry labels are stamped on it.
+
+To approve one device, copy `status.deviceID` and `status.address` into its
+spec, in your fleet repository or with a patch:
+
+```yaml
+apiVersion: shelly.thirdimpact.io/v1alpha1
+kind: ShellyDevice
+metadata:
+  name: 3c8a1fec8e3c
+spec:
+  approval:
+    deviceID: shellyplusplugs-3c8a1fec8e3c
+    address: 10.32.8.38
+```
+
+```sh
+kubectl patch shellydevice 3c8a1fec8e3c -n <namespace> --type merge \
+  -p '{"spec":{"approval":{"deviceID":"shellyplusplugs-3c8a1fec8e3c","address":"10.32.8.38"}}}'
+```
+
+An approval holds for that ID at that address. When either one changes, the
+device goes back to `PendingApproval` until you update `spec.approval`, so
+give devices a fixed address (a DHCP reservation). An entry in the name map
+or the registry is not an approval. To withdraw one, remove `spec.approval`.
+
+Before it sends credentials or configuration, the operator asks the address
+for its MAC. If another device has taken the address, that device gets
+nothing.
+
+To approve several devices at once, write the approvals to a file, check
+each line against the devices you own, and apply it:
+
+```sh
+kubectl get shellydevices -n <namespace> -o json | jq '{
+  apiVersion: "v1", kind: "List",
+  items: [.items[] | select(.status.deviceID and .status.address) | {
+    apiVersion, kind,
+    metadata: {name: .metadata.name, namespace: .metadata.namespace},
+    spec: {approval: {deviceID: .status.deviceID, address: .status.address}}
+  }]
+}' > approvals.json
+
+kubectl apply --server-side --field-manager=device-approval -f approvals.json
+```
 
 ### WiFi migration
 
@@ -38,7 +90,8 @@ fall back to sta1 instead of being stranded (the controller warns when
 unreachable right after a wifi write, its InSync condition goes
 Unknown/`WifiApplied` until discovery re-finds it at its new address --
 so `--discovery-cidrs` must cover BOTH the old and new subnets for the
-duration of the migration. See
+duration of the migration. The new address needs a new
+[approval](#device-approval) before the operator manages the device again. See
 `config/samples/shelly_v1alpha1_shellyprofile.yaml` for a worked example.
 
 ### Firmware auto-update
@@ -71,6 +124,43 @@ fetches the image in the same second. The device's answer, including a
 refusal such as `-114 No update info`, is kept in
 `status.lastFirmwareUpdate`. Keep `autoUpdate` on as the fallback.
 
+### Secrets used by a profile
+
+A profile's Secret reference (`spec.config.auth.passwordSecretRef`,
+`spec.config.wifi.sta.passSecretRef` and `sta1.passSecretRef`) is honoured
+only for a Secret in the same namespace that carries the opt-in label
+`shelly.thirdimpact.io/credential: "true"`:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: wifi-credentials
+  labels:
+    shelly.thirdimpact.io/credential: "true"
+stringData:
+  new: <your wifi password>
+```
+
+When External Secrets creates the Secret, set the label in the target
+template:
+
+```yaml
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+spec:
+  target:
+    template:
+      metadata:
+        labels:
+          shelly.thirdimpact.io/credential: "true"
+```
+
+A missing Secret, a missing key and a missing label all give the same
+message, and the device's `InSync` condition is Unknown/`CredentialsError`
+until the reference resolves. Label existing Secrets before you upgrade
+from a release that did not need the label.
+
 ### Device UI (LED ring, night mode, button)
 
 `spec.config.ui` manages a plug's LED ring and physical button on models
@@ -82,6 +172,15 @@ time), and `buttonInMode` (`momentary` | `follow` | `flip` | `detached`).
 LED colours are intentionally not managed. The operator discovers the
 device's `*_ui` component and applies via `<component>.SetConfig`.
 
+### Pinning a device to a profile
+
+`spec.profileRef` on a `ShellyDevice` names the `ShellyProfile`, in the same
+namespace, that governs the device; selectors and priorities are then not
+considered. Write access to `shellydevices` therefore includes the choice of
+a device's profile, and with it the configuration and the Secrets that this
+profile references. Keep this in mind when you grant the device editor and
+admin roles in `config/rbac/`.
+
 ### Other config sections
 
 `spec.config.switch` also covers protection limits: `powerLimit`,
@@ -89,6 +188,38 @@ device's `*_ui` component and applies via `<component>.SetConfig`.
 `autorecoverVoltageErrors`. `spec.config.ble.enable` toggles Bluetooth.
 `spec.config.system.timezone` sets `sys.location.tz` (alongside
 `ecoMode`); it governs schedule and LED night-mode local-time windows.
+
+### Dashboard
+
+The dashboard is off unless you turn it on, with `dashboard.enabled: true`
+in the chart or `--dashboard-bind=:8090` on the binary. The dashboard has
+no sign-in of its own; put it behind a proxy that has one, or limit who can
+reach it with a NetworkPolicy. The chart can create that policy, and can
+limit the host names the dashboard answers to:
+
+```yaml
+dashboard:
+  enabled: true
+  allowedHosts:
+    - shelly.example.com
+  networkPolicy:
+    enabled: true
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress
+```
+
+`allowedHosts` (`--dashboard-allowed-hosts`) is off while the list is empty.
+Once it is set, loopback and the names of the chart's Service are always
+allowed, and a request for any other host name gets a 403. `networkPolicy`
+is off by default, needs a network plugin that enforces NetworkPolicy, and
+allows `dashboard.networkPolicy.from` on the dashboard port. To allow
+scrapes when metrics are enabled, set `dashboard.networkPolicy.metricsFrom`
+to the monitoring peers or use a separate policy. Empty lists grant no
+access through this policy. Ingress grants from all policies selecting the
+pod add together. Check existing policies for the dashboard and any
+external health probes before enabling this one.
 
 ## Install (Helm)
 
@@ -108,7 +239,33 @@ Key values (see `charts/shelly-operator/values.yaml` for the full list):
 - `exporterConfigMap`: name of the ConfigMap rendered as a device-list
   feed for shelly_exporter. Empty string disables the feed.
 - `dashboard.enabled` / `dashboard.bind`: the read-only dashboard
-  (default on, `:8090`).
+  (default off; `:8090` when on).
+
+Discovered devices start in `PendingApproval`: see
+[Device approval](#device-approval).
+
+### Upgrading to a version with device approval
+
+Devices from an earlier version have no `spec.approval`. After the upgrade
+they all show `PendingApproval`: drift checks, enforcement, and
+operator-started firmware updates and reboots stop until you approve them.
+The devices keep their current configuration and keep working, and discovery
+and the exporter feed go on as before. `shelly_device_in_sync` reads 0 and
+`shelly_device_in_sync_reason` carries `PendingApproval` in the meantime, so
+expect alerts on those series.
+
+1. Update the CRDs first, from a checkout of the new version. `helm upgrade`
+   does not do it, and without the new CRD the API server drops the new
+   fields:
+
+   ```sh
+   kubectl apply --server-side --force-conflicts -f charts/shelly-operator/crds/
+   ```
+
+2. Upgrade the operator and wait for one discovery sweep, which fills in
+   `status.deviceID`.
+3. Approve the fleet with the commands under
+   [Device approval](#device-approval).
 
 ## Getting Started
 

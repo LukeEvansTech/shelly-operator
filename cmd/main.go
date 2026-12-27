@@ -42,6 +42,7 @@ import (
 	"github.com/LukeEvansTech/shelly-operator/internal/dashboard"
 	"github.com/LukeEvansTech/shelly-operator/internal/discovery"
 	"github.com/LukeEvansTech/shelly-operator/internal/exporterfeed"
+	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 	"github.com/LukeEvansTech/shelly-operator/internal/metrics"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	// +kubebuilder:scaffold:imports
@@ -104,6 +105,9 @@ func main() {
 		"ConfigMap holding per-device inventory metadata (name/room/type/note) keyed by lowercased MAC. Empty disables.")
 	flag.DurationVar(&reconcileInterval, "reconcile-interval", 5*time.Minute,
 		"Steady-state drift check interval per device (jittered).")
+	var deviceInventory bool
+	flag.BoolVar(&deviceInventory, "device-inventory", false,
+		"Read script and webhook counts on approved devices reporting auth enabled. Confirm list support before enabling.")
 	var firmwareUpdateSpacing time.Duration
 	flag.DurationVar(&firmwareUpdateSpacing, "firmware-update-spacing", 2*time.Minute,
 		"Minimum gap between two operator-initiated firmware updates, fleet-wide (profile updateWhenAvailable).")
@@ -118,8 +122,14 @@ func main() {
 			"overwritten before they are ever read -- and Shelly firmware 2.0.0 answers HTTP 429 under load, "+
 			"which leaves devices unverifiable. Match it to the scrape interval.")
 	var dashboardAddr string
-	flag.StringVar(&dashboardAddr, "dashboard-bind", ":8090",
-		"Listen address for the read-only dashboard. Empty disables it.")
+	flag.StringVar(&dashboardAddr, "dashboard-bind", "",
+		"Listen address for the read-only dashboard, for example :8090. Empty disables it. "+
+			"The dashboard has no sign-in of its own; put it behind a proxy that has one, "+
+			"or limit who can reach it with a NetworkPolicy.")
+	var dashboardHosts string
+	flag.StringVar(&dashboardHosts, "dashboard-allowed-hosts", "",
+		"Comma-separated host names the dashboard answers to, without scheme or port. "+
+			"Loopback is always allowed once the list is set. Empty turns the check off.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -231,12 +241,17 @@ func main() {
 	// Register fleet-health Prometheus metrics. The collector lists ShellyDevices
 	// on every scrape using the manager's cached client (started alongside the
 	// manager). This avoids stale series on device deletion and per-reconcile churn.
+	// The registry ConfigMap is read uncached, once per scrape.
 	ctrlmetrics.Registry.MustRegister(
-		metrics.NewDeviceCollector(mgr.GetClient(), deviceNamespace, registryName),
+		metrics.NewDeviceCollector(mgr.GetClient(), mgr.GetAPIReader(), deviceNamespace, registryName),
 	)
 
 	// +kubebuilder:scaffold:builder
 
+	var inventoryApproved func(*shellyv1alpha1.ShellyDevice) bool
+	if deviceInventory {
+		inventoryApproved = fleet.Approved
+	}
 	if err := (&controller.ShellyDeviceReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
@@ -250,6 +265,8 @@ func main() {
 		RegistryName:  registryName,
 		Interval:      reconcileInterval,
 		UpdateSpacing: firmwareUpdateSpacing,
+
+		InventoryApproved: inventoryApproved,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "ShellyDevice")
 		os.Exit(1)
@@ -281,6 +298,7 @@ func main() {
 			NameMapName:  nameMapName,
 			RegistryName: registryName,
 			Addr:         dashboardAddr,
+			AllowedHosts: dashboard.ParseHosts(dashboardHosts),
 		}); err != nil {
 			setupLog.Error(err, "unable to add dashboard")
 			os.Exit(1)
@@ -302,6 +320,7 @@ func main() {
 		}
 		if err := mgr.Add(&discovery.Sweeper{
 			Client:    mgr.GetClient(),
+			Reader:    mgr.GetAPIReader(),
 			Namespace: deviceNamespace,
 			CIDRs:     sweepCIDRs,
 			Interval:  discoveryInterval,

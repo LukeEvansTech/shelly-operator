@@ -31,6 +31,8 @@ spec:
     # because it can move the device to another network: --discovery-cidrs
     # must cover BOTH the old and new subnets during a migration so
     # discovery can re-find devices at their new addresses.
+    # Each referenced Secret needs the label
+    # shelly.thirdimpact.io/credential: "true".
     wifi:
       sta:
         enable: true
@@ -46,7 +48,8 @@ spec:
           name: wifi-credentials
           key: old
     # Enforcement example: flip mode to "enforce" and declare auth to roll
-    # out digest passwords fleet-wide (password read from a Secret).
+    # out digest passwords fleet-wide (password read from a Secret
+    # that carries the same label).
     # auth:
     #   enable: true
     #   passwordSecretRef:

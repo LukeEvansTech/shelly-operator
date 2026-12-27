@@ -43,6 +43,8 @@ spec:
         args:
           - --leader-elect
           - --health-probe-bind-address=:8081
+          # Empty keeps the dashboard off. See "Dashboard" in README.md before setting an address.
+          - --dashboard-bind=
         image: controller:latest
         name: manager
         ports:

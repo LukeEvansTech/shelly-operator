@@ -51,6 +51,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
 {{/*
+Names of the chart's Service, which the dashboard answers to next to dashboard.allowedHosts
+*/}}
+{{- define "shelly-operator.serviceHosts" -}}
+{{- $svc := include "shelly-operator.fullname" . }}
+{{- $ns := .Release.Namespace }}
+{{- printf "%s,%s.%s,%s.%s.svc,%s.%s.svc.cluster.local" $svc $svc $ns $svc $ns $svc $ns }}
+{{- end }}
+
+{{/*
 Create the name of the service account to use
 */}}
 {{- define "shelly-operator.serviceAccountName" -}}

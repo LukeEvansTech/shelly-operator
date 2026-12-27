@@ -38,6 +38,28 @@ type ShellyDeviceSpec struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +optional
 	ProfileRef string `json:"profileRef,omitempty"`
+
+	// Approval names the device identity the user has approved for
+	// management. The operator configures the device only while
+	// status.deviceID and status.address both equal the approved values.
+	// Unset means not approved; discovery never sets it.
+	// +optional
+	Approval *DeviceApproval `json:"approval,omitempty"`
+}
+
+// DeviceApproval is the identity a user approved. Both values are copied
+// from the device's status; when either one changes there, the device waits
+// for a new approval.
+type DeviceApproval struct {
+	// DeviceID is the approved device id, equal to status.deviceID, e.g.
+	// "shellyplusplugs-3c8a1fec8e3c".
+	// +kubebuilder:validation:MinLength=1
+	DeviceID string `json:"deviceID"`
+
+	// Address is the approved host[:port], equal to status.address, e.g.
+	// "10.32.8.38".
+	// +kubebuilder:validation:MinLength=1
+	Address string `json:"address"`
 }
 
 // FirmwareUpdateAttempt is one operator-initiated Shelly.Update call.
@@ -75,16 +97,24 @@ type ShellyDeviceStatus struct {
 	// +optional
 	Address string `json:"address,omitempty"`
 
+	// DeviceID is the id the device reported in its last probe answer, e.g.
+	// "shellyplusplugs-3c8a1fec8e3c".
+	// +optional
+	DeviceID string `json:"deviceID,omitempty"`
+
 	// MAC as reported by the device (uppercase hex, no separators).
+	// +kubebuilder:validation:MaxLength=17
 	// +optional
 	MAC string `json:"mac,omitempty"`
 
 	// Model is the device model identifier as reported by the device,
 	// e.g. "SNPL-00112UK".
+	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	Model string `json:"model,omitempty"`
 
 	// App is the device application name, e.g. "PlusPlugUK".
+	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	App string `json:"app,omitempty"`
 
@@ -93,6 +123,7 @@ type ShellyDeviceStatus struct {
 	Gen int32 `json:"gen,omitempty"`
 
 	// Firmware identifier, e.g. "20241011-114449/1.4.4-g6d2a586".
+	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	Firmware string `json:"firmware,omitempty"`
 
@@ -102,6 +133,8 @@ type ShellyDeviceStatus struct {
 	// releases are ignored. Refreshed by the device controller, which
 	// holds the profile's password: Sys.GetStatus needs credentials on
 	// an auth-enabled device, so the discovery sweeper cannot read it.
+	// +kubebuilder:validation:MaxLength=64
+	// +kubebuilder:validation:Pattern=`^[0-9A-Za-z._-]{1,64}$`
 	// +optional
 	AvailableFirmware string `json:"availableFirmware,omitempty"`
 
@@ -131,6 +164,7 @@ type ShellyDeviceStatus struct {
 	LastFirmwareUpdate *FirmwareUpdateAttempt `json:"lastFirmwareUpdate,omitempty"`
 
 	// DeviceName is the name currently configured on the device itself.
+	// +kubebuilder:validation:MaxLength=128
 	// +optional
 	DeviceName string `json:"deviceName,omitempty"`
 

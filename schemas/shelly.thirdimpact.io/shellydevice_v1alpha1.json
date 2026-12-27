@@ -15,6 +15,27 @@
     "spec": {
       "description": "ShellyDeviceSpec holds human-set overrides. The discovery sweeper never\nwrites spec; it is reserved for users (via the fleet repo) to influence\nhow this device is managed.",
       "properties": {
+        "approval": {
+          "description": "Approval names the device identity the user has approved for\nmanagement. The operator configures the device only while\nstatus.deviceID and status.address both equal the approved values.\nUnset means not approved; discovery never sets it.",
+          "properties": {
+            "address": {
+              "description": "Address is the approved host[:port], equal to status.address, e.g.\n\"10.32.8.38\".",
+              "minLength": 1,
+              "type": "string"
+            },
+            "deviceID": {
+              "description": "DeviceID is the approved device id, equal to status.deviceID, e.g.\n\"shellyplusplugs-3c8a1fec8e3c\".",
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "address",
+            "deviceID"
+          ],
+          "type": "object",
+          "additionalProperties": false
+        },
         "displayName": {
           "description": "DisplayName overrides the fleet name map for this device.",
           "type": "string"
@@ -41,6 +62,7 @@
         },
         "app": {
           "description": "App is the device application name, e.g. \"PlusPlugUK\".",
+          "maxLength": 64,
           "type": "string"
         },
         "authEnabled": {
@@ -49,6 +71,8 @@
         },
         "availableFirmware": {
           "description": "AvailableFirmware is the stable firmware version the device\nreports as available to install (from Sys.GetStatus\navailable_updates), empty when the device is current. Beta\nreleases are ignored. Refreshed by the device controller, which\nholds the profile's password: Sys.GetStatus needs credentials on\nan auth-enabled device, so the discovery sweeper cannot read it.",
+          "maxLength": 64,
+          "pattern": "^[0-9A-Za-z._-]{1,64}$",
           "type": "string"
         },
         "conditions": {
@@ -111,8 +135,13 @@
           ],
           "x-kubernetes-list-type": "map"
         },
+        "deviceID": {
+          "description": "DeviceID is the id the device reported in its last probe answer, e.g.\n\"shellyplusplugs-3c8a1fec8e3c\".",
+          "type": "string"
+        },
         "deviceName": {
           "description": "DeviceName is the name currently configured on the device itself.",
+          "maxLength": 128,
           "type": "string"
         },
         "driftedSections": {
@@ -124,6 +153,7 @@
         },
         "firmware": {
           "description": "Firmware identifier, e.g. \"20241011-114449/1.4.4-g6d2a586\".",
+          "maxLength": 128,
           "type": "string"
         },
         "gen": {
@@ -170,6 +200,7 @@
         },
         "mac": {
           "description": "MAC as reported by the device (uppercase hex, no separators).",
+          "maxLength": 17,
           "type": "string"
         },
         "matchedProfile": {
@@ -178,6 +209,7 @@
         },
         "model": {
           "description": "Model is the device model identifier as reported by the device,\ne.g. \"SNPL-00112UK\".",
+          "maxLength": 64,
           "type": "string"
         },
         "online": {

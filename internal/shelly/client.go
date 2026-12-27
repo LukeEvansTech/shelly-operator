@@ -14,7 +14,7 @@ import (
 
 // defaultHTTPClient bounds calls to unresponsive devices even when the
 // caller forgets a context deadline.
-var defaultHTTPClient = &http.Client{Timeout: 10 * time.Second}
+var defaultHTTPClient = NewHTTPClient(10 * time.Second)
 
 // tooManyRequestsRetries is how many times a 429 is retried. Firmware 2.0.0
 // answered 429 while its digest nonce table was full and cleared within
@@ -31,6 +31,8 @@ type Client struct {
 	host     string
 	hc       *http.Client
 	password string
+	name     string
+	bound    bool
 
 	retryDelay time.Duration // wait before retrying a 429
 
@@ -41,15 +43,26 @@ type Client struct {
 // Option configures a Client.
 type Option func(*Client)
 
-// WithPassword enables digest auth with the device admin password.
+// WithObjectName binds a client to the expected device object.
+func WithObjectName(name string) Option {
+	return func(c *Client) { c.name, c.bound = name, true }
+}
+
+// NewDeviceClient builds the controller and dashboard client.
+func NewDeviceClient(addr, name, password string, hc *http.Client) *Client {
+	return NewClient(addr, WithObjectName(name), WithPassword(password), WithHTTPClient(hc))
+}
+
+// WithPassword enables digest auth and requires WithObjectName.
 func WithPassword(pw string) Option { return func(c *Client) { c.password = pw } }
 
 // WithHTTPClient overrides the default client (e.g. to set a shorter
-// Timeout). A nil hc is ignored.
+// Timeout). A nil hc is ignored. The client uses a copy of hc that does not
+// follow redirects.
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *Client) {
 		if hc != nil {
-			c.hc = hc
+			c.hc = withoutRedirects(hc)
 		}
 	}
 }
@@ -116,6 +129,9 @@ type rpcResponse struct {
 
 // Call invokes an RPC method and unmarshals its result (result may be nil).
 func (c *Client) Call(ctx context.Context, method string, params, result any) error {
+	if (c.bound || c.password != "") && c.name == "" {
+		return &AuthError{Host: c.host}
+	}
 	payload, err := json.Marshal(rpcRequest{ID: 1, Method: method, Params: params})
 	if err != nil {
 		return err
@@ -136,10 +152,9 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 		return fmt.Errorf("shelly: %s %s: %w", method, c.host, &StatusError{Status: resp.Status, Body: string(body)})
 	}
 	var rr rpcResponse
-	if err := json.NewDecoder(resp.Body).Decode(&rr); err != nil {
+	if err := decodeReply(resp.Body, maxRPCReplyBytes, &rr); err != nil {
 		return fmt.Errorf("shelly: %s %s: decode: %w", method, c.host, err)
 	}
-	_, _ = io.Copy(io.Discard, resp.Body) // drain so the connection returns to the pool
 	if rr.Error != nil {
 		return fmt.Errorf("shelly: %s %s: %w", method, c.host, rr.Error)
 	}
@@ -163,7 +178,7 @@ func (c *Client) postRetrying(ctx context.Context, payload []byte) (*http.Respon
 		if err != nil || resp.StatusCode != http.StatusTooManyRequests || attempt >= tooManyRequestsRetries {
 			return resp, err
 		}
-		_, _ = io.Copy(io.Discard, resp.Body)
+		drain(resp.Body)
 		_ = resp.Body.Close()
 		select {
 		case <-ctx.Done():
@@ -184,7 +199,7 @@ func (c *Client) post(ctx context.Context, payload []byte) (*http.Response, erro
 		return resp, nil
 	}
 	challenge := resp.Header.Get("WWW-Authenticate")
-	_, _ = io.Copy(io.Discard, resp.Body) // drain so the retry reuses the connection
+	drain(resp.Body)
 	_ = resp.Body.Close()
 	if err := c.setChallenge(challenge); err != nil {
 		return nil, err

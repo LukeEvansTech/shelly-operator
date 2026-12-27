@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 
@@ -17,7 +16,7 @@ func createFeedDevice(t *testing.T, ns, mac, addr string, online bool) {
 	t.Helper()
 	ctx := context.Background()
 	dev := &shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: shellyv1alpha1.DeviceObjectName(mac)},
+		Namespace: ns, Name: shellyv1alpha1.DeviceObjectName(mac),
 	}
 	if err := k8sClient.Create(ctx, dev); err != nil {
 		t.Fatal(err)

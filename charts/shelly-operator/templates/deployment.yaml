@@ -49,10 +49,13 @@ spec:
             {{- if .Values.exporterConfigMap }}
             - --exporter-device-update-interval={{ .Values.exporterDeviceUpdateInterval }}
             {{- end }}
-            {{- /* Binary defaults --dashboard-bind to ":8090"; explicit-empty
-                   disables the dashboard. */}}
+            {{- /* The default of --dashboard-bind depends on the image version, so
+                   pass it in both cases; explicit-empty disables the dashboard. */}}
             {{- if .Values.dashboard.enabled }}
             - --dashboard-bind={{ .Values.dashboard.bind }}
+            {{- with .Values.dashboard.allowedHosts }}
+            - --dashboard-allowed-hosts={{ include "shelly-operator.serviceHosts" $ }},{{ join "," . }}
+            {{- end }}
             {{- else }}
             - --dashboard-bind=
             {{- end }}

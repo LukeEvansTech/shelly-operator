@@ -1,0 +1,116 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
+	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
+	"github.com/LukeEvansTech/shelly-operator/internal/shelly/shellytest"
+)
+
+// checkRefusedAnswer reconciles the device and fails the test unless the
+// condition names the limit and the device got no write.
+func checkRefusedAnswer(t *testing.T, ns, name string, fake *shellytest.Device, wantMsg string) {
+	t.Helper()
+	r, _ := newReconciler()
+	dev := reconcile(t, r, ns, name)
+
+	cond := meta.FindStatusCondition(dev.Status.Conditions, shellyv1alpha1.ConditionInSync)
+	if cond == nil || cond.Status != metav1.ConditionUnknown || cond.Reason != shellyv1alpha1.ReasonConfigFetchFailed {
+		t.Fatalf("condition = %+v, want Unknown/ConfigFetchFailed", cond)
+	}
+	if !strings.Contains(cond.Message, wantMsg) {
+		t.Errorf("message = %q, want it to contain %q", cond.Message, wantMsg)
+	}
+	calls := fake.RecordedCalls()
+	if n := countScheduleWrites(calls); n != 0 {
+		t.Errorf("schedule writes = %d, want none", n)
+	}
+	for _, c := range calls {
+		if strings.HasSuffix(c.Method, ".SetConfig") {
+			t.Errorf("unexpected %s", c.Method)
+		}
+	}
+}
+
+func TestReconcileReportsTooManyScheduleJobs(t *testing.T) {
+	ns := newNamespace(t)
+	jobs := make([]map[string]any, 0, 65)
+	for range 65 {
+		jobs = append(jobs, deviceSwitchOnJob("0 0 22 * * *"))
+	}
+	fake := &shellytest.Device{ID: "devlim1", MAC: "AABBCCDDEEB0", Gen: 2,
+		InitialConfig:    map[string]map[string]any{"sys": {"device": map[string]any{}}},
+		InitialSchedules: jobs,
+	}
+	srv := shellytest.New(fake)
+	defer srv.Close()
+	createDevice(t, ns, "AABBCCDDEEB0", hostOf(srv.URL), true, false, "")
+	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{Schedules: &shellyv1alpha1.ScheduleSection{}})
+
+	checkRefusedAnswer(t, ns, "aabbccddeeb0", fake, "65 schedule jobs, more than the limit of 64")
+}
+
+func TestReconcileReportsTooManySwitches(t *testing.T) {
+	ns := newNamespace(t)
+	cfg := map[string]map[string]any{"sys": {"device": map[string]any{}}}
+	for i := range 17 {
+		cfg[fmt.Sprintf("switch:%d", i)] = map[string]any{"auto_off": false}
+	}
+	fake := &shellytest.Device{ID: "devlim2", MAC: "AABBCCDDEEB1", Gen: 2, InitialConfig: cfg}
+	srv := shellytest.New(fake)
+	defer srv.Close()
+	createDevice(t, ns, "AABBCCDDEEB1", hostOf(srv.URL), true, false, "")
+	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
+		Switch: &shellyv1alpha1.SwitchSection{AutoOff: new(true)},
+	})
+
+	checkRefusedAnswer(t, ns, "aabbccddeeb1", fake, "17 switch components, more than the limit of 16")
+}
+
+// The reconcile deadline works through the context: a run of device writes
+// has to stop at the first call that the deadline cuts off.
+func TestApplyFirmwareStopsAtDeadline(t *testing.T) {
+	var deletes atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var rpc struct {
+			Method string `json:"method"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&rpc); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if rpc.Method == rpcScheduleDelete {
+			deletes.Add(1)
+			<-release // no answer while the test runs
+			return
+		}
+		const job = `{"id":%d,"enable":true,"timespec":"@daily","calls":[{"method":"Shelly.Update"}]}`
+		_, _ = fmt.Fprintf(w, `{"id":1,"result":{"jobs":[`+job+`,`+job+`]}}`, 1, 2)
+	}))
+	defer srv.Close()
+	defer close(release) // runs before srv.Close, which waits for the handler
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := applyFirmware(ctx, shelly.NewClient(hostOf(srv.URL)), false)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the context deadline", err)
+	}
+	if n := deletes.Load(); n != 1 {
+		t.Errorf("Schedule.Delete requests = %d, want 1", n)
+	}
+}

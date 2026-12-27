@@ -4,15 +4,13 @@ import (
 	"strings"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 )
 
 func feedDev(name, addr string, online bool) shellyv1alpha1.ShellyDevice {
 	return shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Status:     shellyv1alpha1.ShellyDeviceStatus{Address: addr, Online: online},
+		Name:   name,
+		Status: shellyv1alpha1.ShellyDeviceStatus{Address: addr, Online: online},
 	}
 }
 

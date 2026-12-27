@@ -17,7 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apiextensionsv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -309,11 +309,13 @@ type AuthSection struct {
 	// PasswordSecretRef names a Secret (same namespace) and key holding
 	// the device admin password. Required to enforce enable=true, and
 	// used to authenticate to devices that already have auth enabled.
+	// The Secret must have the label shelly.thirdimpact.io/credential="true".
 	// +optional
 	PasswordSecretRef *SecretKeyRef `json:"passwordSecretRef,omitempty"`
 }
 
 // SecretKeyRef points at a key within a Secret in the same namespace.
+// The Secret must have the label shelly.thirdimpact.io/credential="true".
 type SecretKeyRef struct {
 	// Name of the Secret.
 	// +kubebuilder:validation:MinLength=1
@@ -422,6 +424,7 @@ type WifiNetwork struct {
 	// PassSecretRef names a Secret (same namespace) and key holding the
 	// network password. Omit for open networks or to keep whatever
 	// password is already stored on the device.
+	// The Secret must have the label shelly.thirdimpact.io/credential="true".
 	// +optional
 	PassSecretRef *SecretKeyRef `json:"passSecretRef,omitempty"`
 }

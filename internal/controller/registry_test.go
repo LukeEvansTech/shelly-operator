@@ -6,7 +6,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -35,8 +34,8 @@ func newRegistryReconciler() *ShellyDeviceReconciler {
 func createRegistryCM(t *testing.T, ns string, data map[string]string) *corev1.ConfigMap {
 	t.Helper()
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "shelly-registry"},
-		Data:       data,
+		Namespace: ns, Name: "shelly-registry",
+		Data: data,
 	}
 	if err := k8sClient.Create(context.Background(), cm); err != nil {
 		t.Fatal(err)

@@ -8,6 +8,9 @@ import "context"
 // WithPassword; this client's cached challenge (if any) keeps working for
 // the old credentials only.
 func (c *Client) SetAuth(ctx context.Context, deviceID, password string) error {
+	if c.name == "" || deviceID == "" {
+		return &AuthError{Host: c.host}
+	}
 	params := map[string]any{"user": "admin", "realm": deviceID}
 	if password == "" {
 		params["ha1"] = nil

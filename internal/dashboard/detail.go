@@ -70,17 +70,28 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	view.Name = name
 
-	// Live diff only when reachable and governed by a profile.
-	if dev.Status.Online && dev.Status.Address != "" && profile != nil {
+	var release func()
+	// Live diff only when reachable, approved and governed by a profile.
+	live := dev.Status.Online && fleet.Approved(&dev) && profile != nil
+	if live {
+		release = s.tryLiveRead()
+		if release == nil {
+			view.Message = appendMsg(view.Message, "Live reads busy. Showing stored status.")
+			render(w, deviceTmpl, view)
+			return
+		}
+		defer release()
+		if err := fleet.VerifyDevice(ctx, s.HTTP, dev.Status.Address, dev.Status.MAC); err != nil {
+			view.Message = appendMsg(view.Message, diagnostic("Device identity check failed.", err))
+			live = false
+		}
+	}
+	if live {
 		password, pwErr := fleet.ResolvePassword(ctx, s.Reader, dev.Namespace, profile.Spec.Config.Auth)
 		if pwErr != nil {
 			view.Message = appendMsg(view.Message, diagnostic("Password secret unavailable.", pwErr))
 		}
-		opts := []shelly.Option{shelly.WithHTTPClient(s.HTTP)}
-		if password != "" {
-			opts = append(opts, shelly.WithPassword(password))
-		}
-		c := shelly.NewClient(dev.Status.Address, opts...)
+		c := shelly.NewDeviceClient(dev.Status.Address, dev.Name, password, s.HTTP)
 		if actual, err := c.GetConfig(ctx); err == nil {
 			desired := drift.Render(profile.Spec.Config, name, actual)
 			findings, diffErr := drift.Diff(desired, actual)
@@ -112,6 +123,9 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		} else {
 			view.Message = appendMsg(view.Message, diagnostic("Live config fetch failed.", err))
 		}
+	}
+	if release != nil {
+		release()
 	}
 
 	render(w, deviceTmpl, view)

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly/shellytest"
@@ -17,7 +18,7 @@ func hostOf(url string) string { return strings.TrimPrefix(url, "http://") }
 func createDashProfile(t *testing.T, ns string, cfg shellyv1alpha1.ProfileConfig) {
 	t.Helper()
 	p := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plugs"},
+		Namespace: ns, Name: "plugs",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelApp: "PlusPlugUK"}},
 			Mode:     shellyv1alpha1.ModeObserve,
@@ -59,6 +60,53 @@ func TestDeviceDetailShowsDiffAndRedactsSecrets(t *testing.T) {
 	}
 }
 
+func TestDeviceDetailPendingApprovalSkipsRPC(t *testing.T) {
+	ctx := context.Background()
+	ns := newNamespace(t)
+	fake := &shellytest.Device{ID: "dev65", MAC: "AABBCCDDEE65", Gen: 2}
+	srv := shellytest.New(fake)
+	defer srv.Close()
+	createDashDevice(t, ns, "AABBCCDDEE65", hostOf(srv.URL), true, "plugs", nil)
+	createDashProfile(t, ns, shellyv1alpha1.ProfileConfig{
+		System: &shellyv1alpha1.SystemSection{EcoMode: new(true)},
+	})
+	var dev shellyv1alpha1.ShellyDevice
+	if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: "aabbccddee65"}, &dev); err != nil {
+		t.Fatal(err)
+	}
+	dev.Spec.Approval = nil
+	if err := k8sClient.Update(ctx, &dev); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _ := get(t, newServer(ns), "/device/aabbccddee65")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	if calls := fake.RecordedCalls(); len(calls) != 0 {
+		t.Errorf("a device awaiting approval got %d calls (first: %s), want 0", len(calls), calls[0].Method)
+	}
+}
+
+func TestDeviceDetailReplacedDeviceSkipsRPC(t *testing.T) {
+	ns := newNamespace(t)
+	other := &shellytest.Device{ID: "dev67", MAC: "AABBCCDDEE67", Gen: 2}
+	srv := shellytest.New(other)
+	defer srv.Close()
+	createDashDevice(t, ns, "AABBCCDDEE66", hostOf(srv.URL), true, "plugs", nil)
+	createDashProfile(t, ns, shellyv1alpha1.ProfileConfig{
+		System: &shellyv1alpha1.SystemSection{EcoMode: new(true)},
+	})
+
+	code, _ := get(t, newServer(ns), "/device/aabbccddee66")
+	if code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	if calls := other.RecordedCalls(); len(calls) != 0 {
+		t.Errorf("the replacement got %d calls (first: %s), want 0", len(calls), calls[0].Method)
+	}
+}
+
 func TestDeviceDetailOfflineSkipsRPC(t *testing.T) {
 	ns := newNamespace(t)
 	createDashDevice(t, ns, "AABBCCDDEE63", "127.0.0.1:1", false, "", nil)
@@ -83,7 +131,7 @@ func TestDeviceDetailShowsAvailableUpdate(t *testing.T) {
 	ns := newNamespace(t)
 	// Create device with AvailableFirmware set; offline so no live RPC is attempted.
 	dev := &shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "aabbccddef30"},
+		Namespace: ns, Name: "aabbccddef30",
 	}
 	if err := k8sClient.Create(context.Background(), dev); err != nil {
 		t.Fatal(err)

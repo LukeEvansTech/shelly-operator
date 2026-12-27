@@ -6,7 +6,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -62,12 +61,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 	switch {
 	case apierrors.IsNotFound(err):
 		cm = corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: r.Namespace,
-				Name:      r.ConfigMapName,
-				Labels:    map[string]string{"app.kubernetes.io/managed-by": "shelly-operator"},
-			},
-			Data: map[string]string{dataKey: rendered},
+			Namespace: r.Namespace,
+			Name:      r.ConfigMapName,
+			Labels:    map[string]string{"app.kubernetes.io/managed-by": "shelly-operator"},
+			Data:      map[string]string{dataKey: rendered},
 		}
 		if err := r.Create(ctx, &cm); err != nil {
 			return ctrl.Result{}, fmt.Errorf("exporterfeed: create %s: %w", r.ConfigMapName, err)

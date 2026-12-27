@@ -20,6 +20,9 @@ package metrics
 import (
 	"context"
 	"fmt"
+	"sync"
+	"time"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -29,11 +32,38 @@ import (
 	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 )
 
+// registryReadTimeout bounds the registry read of one scrape. It stays below
+// Prometheus' default scrape timeout of 10s, so a slow API server costs the
+// scrape a fresh registry and not its samples.
+const registryReadTimeout = 5 * time.Second
+
+// maxReportedNameLength is the longest self-reported device name that is used
+// as a label value, in characters. A longer one is shortened.
+const maxReportedNameLength = 64
+
 // deviceLabels identify a device on every series.
 var deviceLabels = []string{"mac", "name", "room", "appliance"}
 
 // Metric descriptions shared across all Collect calls (created once).
 var (
+	descRegistryRead = prometheus.NewDesc(
+		"shelly_registry_read_success",
+		"1 if the configured registry was read successfully this scrape, 0 if using fallback data",
+		nil, nil,
+	)
+
+	descRegisteredReady = prometheus.NewDesc(
+		"shelly_registered_device_ready",
+		"1 if the registered device is present, online and reports auth enabled, 0 otherwise",
+		deviceLabels, nil,
+	)
+
+	descRegisteredAuth = prometheus.NewDesc(
+		"shelly_registered_device_auth_enabled",
+		"1 if the online registered device reports auth enabled, 0 otherwise",
+		deviceLabels, nil,
+	)
+
 	descOnline = prometheus.NewDesc(
 		"shelly_device_online",
 		"1 if the device is online (answers discovery sweeps), 0 otherwise",
@@ -88,22 +118,41 @@ var (
 // than per-reconcile gauge.Set calls) avoids stale series when devices are
 // deleted and eliminates per-reconcile metric churn.
 type DeviceCollector struct {
-	reader       client.Reader
-	namespace    string
-	registryName string
+	reader client.Reader
+	// registryReader performs the registry ConfigMap read uncached so the
+	// manager's cache never starts a cluster-wide ConfigMap informer (the
+	// repo's other ConfigMap reads follow the same convention).
+	registryReader client.Reader
+	namespace      string
+	registryName   string
+
+	// mu guards lastRegistry: scrapes can run concurrently.
+	mu sync.Mutex
+	// lastRegistry is the result of the last successful registry read. It
+	// keeps the labels stable while the registry cannot be read.
+	lastRegistry fleet.Registry
 }
 
 // NewDeviceCollector returns a DeviceCollector that lists devices from reader
 // restricted to namespace. registryName is the device-registry ConfigMap used
 // to resolve the friendly name/room/appliance labels ("" disables registry
-// resolution, leaving name to the on-device name / MAC fallback).
-func NewDeviceCollector(reader client.Reader, namespace, registryName string) *DeviceCollector {
-	return &DeviceCollector{reader: reader, namespace: namespace, registryName: registryName}
+// resolution, leaving name to the on-device name / MAC fallback). It is read
+// from registryReader, once per scrape; pass the manager's API reader there.
+func NewDeviceCollector(reader, registryReader client.Reader, namespace, registryName string) *DeviceCollector {
+	return &DeviceCollector{
+		reader:         reader,
+		registryReader: registryReader,
+		namespace:      namespace,
+		registryName:   registryName,
+	}
 }
 
 // Describe implements prometheus.Collector. It sends the descriptors for all
 // gauge families to the channel.
 func (c *DeviceCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- descRegistryRead
+	ch <- descRegisteredReady
+	ch <- descRegisteredAuth
 	ch <- descOnline
 	ch <- descInSync
 	ch <- descInSyncReason
@@ -116,17 +165,23 @@ func (c *DeviceCollector) Describe(ch chan<- *prometheus.Desc) {
 // configured namespace and emits one sample per device per metric, except
 // shelly_device_in_sync_reason, which needs the InSync condition to exist.
 func (c *DeviceCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx := context.Background()
 	var list shellyv1alpha1.ShellyDeviceList
-	if err := c.reader.List(context.Background(), &list, client.InNamespace(c.namespace)); err != nil {
+	if err := c.reader.List(ctx, &list, client.InNamespace(c.namespace)); err != nil {
 		// Report a collection error so Prometheus knows the scrape was partial.
 		ch <- prometheus.NewInvalidMetric(descOnline, fmt.Errorf("listing ShellyDevices: %w", err))
 		return
 	}
 
-	ctx := context.Background()
+	registry, fresh := c.readRegistry(ctx)
+	if c.registryName != "" && c.registryReader != nil {
+		ch <- prometheus.MustNewConstMetric(descRegistryRead, prometheus.GaugeValue, boolToFloat(fresh))
+		collectRegistered(ch, registry, list.Items)
+	}
+
 	for i := range list.Items {
 		dev := &list.Items[i]
-		mac, name, room, appliance := c.labelValues(ctx, dev)
+		mac, name, room, appliance := labelValues(dev, registry)
 
 		ch <- prometheus.MustNewConstMetric(descOnline, prometheus.GaugeValue,
 			boolToFloat(dev.Status.Online), mac, name, room, appliance)
@@ -151,6 +206,35 @@ func (c *DeviceCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
+// collectRegistered joins by object name, including entries discovery has
+// never observed. Use registry labels even when a device disappears.
+func collectRegistered(ch chan<- prometheus.Metric, registry fleet.Registry, devices []shellyv1alpha1.ShellyDevice) {
+	online := make(map[string]bool, len(devices))
+	for i := range devices {
+		dev := &devices[i]
+		if dev.Status.Online {
+			online[dev.Name] = dev.Status.AuthEnabled
+		}
+	}
+	for key := range registry {
+		entry, err := registry.Entry(key)
+		if err != nil {
+			entry = fleet.RegistryEntry{}
+		}
+		name := entry.Name
+		if name == "" {
+			name = key
+		}
+		auth, present := online[key]
+		ch <- prometheus.MustNewConstMetric(descRegisteredReady, prometheus.GaugeValue,
+			boolToFloat(present && auth), key, name, entry.Room, entry.Type)
+		if present {
+			ch <- prometheus.MustNewConstMetric(descRegisteredAuth, prometheus.GaugeValue,
+				boolToFloat(auth), key, name, entry.Room, entry.Type)
+		}
+	}
+}
+
 // updateRefused reports a refusal that still matters: the last attempt was
 // refused AND its target is still the pending version. A refusal for a
 // version that has since been installed or superseded reads 0.
@@ -159,26 +243,46 @@ func updateRefused(dev *shellyv1alpha1.ShellyDevice) bool {
 	return a != nil && a.Refused && a.Target != "" && a.Target == dev.Status.AvailableFirmware
 }
 
+// readRegistry returns the registry entries for one scrape. When the read
+// fails it returns the last registry that was read, which is empty before the
+// first successful read, rather than failing the scrape. A missing ConfigMap is
+// a successful read of an empty registry, so it replaces the kept one.
+func (c *DeviceCollector) readRegistry(ctx context.Context) (fleet.Registry, bool) {
+	ctx, cancel := context.WithTimeout(ctx, registryReadTimeout)
+	defer cancel()
+
+	// Read outside the lock so a slow read does not hold up other scrapes.
+	registry, err := fleet.ReadRegistry(ctx, c.registryReader, c.namespace, c.registryName)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil {
+		c.lastRegistry = registry
+	}
+	return c.lastRegistry, err == nil
+}
+
 // labelValues returns the mac, name, room and appliance label values for a
 // device.
 //
 //	mac:       status.MAC if set, otherwise the object name (lowercased MAC).
 //	name:      spec.displayName, else the registry name, else the on-device
-//	           name (status.DeviceName), else the object name. Resolving from
-//	           the registry means offline/never-named devices still get a
-//	           friendly name -- which is exactly when alerts need it.
+//	           name (status.DeviceName, its first 64 characters), else the
+//	           object name. Resolving from the registry means
+//	           offline/never-named devices still get a friendly name -- which
+//	           is exactly when alerts need it.
 //	room:      the registry entry's room (unsanitized, e.g. "Master Bedroom").
 //	appliance: the registry entry's type (e.g. "sonos"). Both "" when unset.
 //
-// A registry read error degrades gracefully to the empty entry (name falls
-// back to the on-device name / MAC) rather than failing the scrape.
-func (c *DeviceCollector) labelValues(ctx context.Context, dev *shellyv1alpha1.ShellyDevice) (mac, name, room, appliance string) {
+// An entry that cannot be parsed degrades gracefully to the empty entry (name
+// falls back to the on-device name / MAC) rather than failing the scrape.
+func labelValues(dev *shellyv1alpha1.ShellyDevice, registry fleet.Registry) (mac, name, room, appliance string) {
 	mac = dev.Status.MAC
 	if mac == "" {
 		mac = dev.Name
 	}
 
-	entry, err := fleet.ResolveRegistry(ctx, c.reader, dev, c.registryName)
+	entry, err := registry.Entry(dev.Name)
 	if err != nil {
 		entry = fleet.RegistryEntry{}
 	}
@@ -188,13 +292,21 @@ func (c *DeviceCollector) labelValues(ctx context.Context, dev *shellyv1alpha1.S
 		name = entry.Name
 	}
 	if name == "" {
-		name = dev.Status.DeviceName
+		name = shortenName(dev.Status.DeviceName)
 	}
 	if name == "" {
 		name = dev.Name
 	}
 
 	return mac, name, entry.Room, entry.Type
+}
+
+// shortenName returns the first maxReportedNameLength characters of name.
+func shortenName(name string) string {
+	if utf8.RuneCountInString(name) <= maxReportedNameLength {
+		return name
+	}
+	return string([]rune(name)[:maxReportedNameLength])
 }
 
 // boolToFloat converts a bool to a Prometheus gauge value.

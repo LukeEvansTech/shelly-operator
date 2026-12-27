@@ -4,6 +4,10 @@
 # Grants full permissions ('*') over shelly.thirdimpact.io.
 # This role is intended for users authorized to modify roles and bindings within the cluster,
 # enabling them to delegate specific permissions to other users or groups as needed.
+#
+# Write access to shellydevices includes choosing the profile of a device with
+# spec.profileRef, and with it the configuration and the Secrets that this
+# profile references.
 
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

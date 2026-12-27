@@ -66,6 +66,7 @@ spec:
                           PasswordSecretRef names a Secret (same namespace) and key holding
                           the device admin password. Required to enforce enable=true, and
                           used to authenticate to devices that already have auth enabled.
+                          The Secret must have the label shelly.thirdimpact.io/credential="true".
                         properties:
                           key:
                             description: Key within the Secret's data holding the
@@ -400,6 +401,7 @@ spec:
                               PassSecretRef names a Secret (same namespace) and key holding the
                               network password. Omit for open networks or to keep whatever
                               password is already stored on the device.
+                              The Secret must have the label shelly.thirdimpact.io/credential="true".
                             properties:
                               key:
                                 description: Key within the Secret's data holding
@@ -436,6 +438,7 @@ spec:
                               PassSecretRef names a Secret (same namespace) and key holding the
                               network password. Omit for open networks or to keep whatever
                               password is already stored on the device.
+                              The Secret must have the label shelly.thirdimpact.io/credential="true".
                             properties:
                               key:
                                 description: Key within the Secret's data holding

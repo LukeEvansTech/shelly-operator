@@ -4,6 +4,10 @@
 # Grants permissions to create, update, and delete resources within the shelly.thirdimpact.io.
 # This role is intended for users who need to manage these resources
 # but should not control RBAC or manage permissions for others.
+#
+# Write access to shellydevices includes choosing the profile of a device with
+# spec.profileRef, and with it the configuration and the Secrets that this
+# profile references.
 
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

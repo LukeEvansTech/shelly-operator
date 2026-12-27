@@ -4,7 +4,7 @@ image:
   # Container image repository for the operator.
   repository: ghcr.io/lukeevanstech/shelly-operator
   # Image tag. Empty defaults to .Chart.AppVersion.
-  tag: "@sha256:980b54a890af8fd7f3838f91f2fc0a7cc2b3b437ca540f050177524255b6df7a"
+  tag: "@sha256:e63c181a00d8ed030ac963e6cf0aca1db60aef4624af8d2c896ec6e6b390cd01"
   # Image pull policy.
   pullPolicy: IfNotPresent
 
@@ -20,6 +20,8 @@ discovery:
   interval: 5m
 
 # Namespace ShellyDevice objects are created in. "" = the release namespace.
+# ShellyProfile objects and the Secrets they reference live there too. Each
+# referenced Secret needs the label shelly.thirdimpact.io/credential: "true".
 deviceNamespace: ""
 
 # ConfigMap mapping lowercased MAC -> desired device name. "" disables.
@@ -41,12 +43,35 @@ exporterConfigMap: ""
 exporterDeviceUpdateInterval: 30s
 
 dashboard:
-  # Serve the read-only dashboard.
-  enabled: true
+  # Serve the read-only dashboard. Off unless you turn it on.
+  # The dashboard has no sign-in of its own; put it behind a proxy that has
+  # one, or limit who can reach it with a NetworkPolicy (networkPolicy below).
+  enabled: false
   # Listen address for the dashboard. NOTE (v0 simplification): the container
   # and Service ports are hardcoded to 8090, so the port here must stay 8090
   # unless you also adjust the Deployment/Service port templates.
   bind: ":8090"
+  # Host names the dashboard answers to, without scheme or port, e.g.
+  # ["shelly.example.com"]. Empty list turns the check off. To turn it on, list
+  # every name you open the dashboard under, such as the hostname of your
+  # ingress or route. Loopback (kubectl port-forward) and the names of the
+  # chart's Service are then always allowed; any other name gets a 403.
+  # Needs an operator image that has the --dashboard-allowed-hosts flag.
+  allowedHosts: []
+  networkPolicy:
+    # Create a NetworkPolicy that limits the dashboard port to the sources in
+    # `from`. Has no effect unless dashboard.enabled is true and the cluster's
+    # network plugin enforces NetworkPolicy. Other policies can also allow
+    # traffic to these pods.
+    enabled: false
+    # Standard NetworkPolicy peers, e.g. the namespace of your proxy:
+    #   - namespaceSelector:
+    #       matchLabels:
+    #         kubernetes.io/metadata.name: ingress
+    # Empty lists add no rule for the corresponding port.
+    from: []
+    # Monitoring peers for port 8080 when metrics.enabled is true.
+    metricsFrom: []
 
 metrics:
   # When true the manager serves plain-HTTP /metrics on :8080.

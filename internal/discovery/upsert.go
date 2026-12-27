@@ -14,7 +14,8 @@ import (
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 )
 
-// applyDevice records a probe result as a ShellyDevice: creates the object
+// applyDevice returns nil only after saving the observed address.
+// It records a probe result as a ShellyDevice: creates the object
 // on first sight, refreshes selector labels if identity changed, and
 // updates the discovery-owned status fields. Spec is never touched -- it
 // belongs to users. Status fields owned by other controllers (e.g. future
@@ -30,15 +31,9 @@ func applyDevice(ctx context.Context, c client.Client, namespace string, now tim
 	err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &dev)
 	switch {
 	case apierrors.IsNotFound(err):
-		dev = shellyv1alpha1.ShellyDevice{ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace, Name: name, Labels: labels,
-		}}
+		dev = shellyv1alpha1.ShellyDevice{
+			Namespace: namespace, Name: name, Labels: labels}
 		if err := c.Create(ctx, &dev); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				// Stale cache: the object exists but our informer hasn't
-				// caught up. Skip this sweep; the next one will update it.
-				return nil
-			}
 			return fmt.Errorf("discovery: create %s: %w", name, err)
 		}
 	case err != nil:
@@ -56,6 +51,7 @@ func applyDevice(ctx context.Context, c client.Client, namespace string, now tim
 	}
 
 	dev.Status.Address = f.Host
+	dev.Status.DeviceID = f.Info.ID
 	dev.Status.MAC = f.Info.MAC
 	dev.Status.Model = f.Info.Model
 	dev.Status.App = f.Info.App
@@ -66,12 +62,6 @@ func applyDevice(ctx context.Context, c client.Client, namespace string, now tim
 	dev.Status.Online = true
 	dev.Status.LastSeen = &metav1.Time{Time: now}
 	if err := c.Status().Update(ctx, &dev); err != nil {
-		if apierrors.IsConflict(err) {
-			// Stale resourceVersion: another writer (the device controller,
-			// or this function's own label update) changed the object since
-			// we read it. Our refresh lands on the next sweep.
-			return nil
-		}
 		return fmt.Errorf("discovery: update status %s: %w", name, err)
 	}
 	return nil

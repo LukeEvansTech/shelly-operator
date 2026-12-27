@@ -76,6 +76,29 @@ spec:
               writes spec; it is reserved for users (via the fleet repo) to influence
               how this device is managed.
             properties:
+              approval:
+                description: |-
+                  Approval names the device identity the user has approved for
+                  management. The operator configures the device only while
+                  status.deviceID and status.address both equal the approved values.
+                  Unset means not approved; discovery never sets it.
+                properties:
+                  address:
+                    description: |-
+                      Address is the approved host[:port], equal to status.address, e.g.
+                      "10.32.8.38".
+                    minLength: 1
+                    type: string
+                  deviceID:
+                    description: |-
+                      DeviceID is the approved device id, equal to status.deviceID, e.g.
+                      "shellyplusplugs-3c8a1fec8e3c".
+                    minLength: 1
+                    type: string
+                required:
+                - address
+                - deviceID
+                type: object
               displayName:
                 description: DisplayName overrides the fleet name map for this device.
                 type: string
@@ -102,6 +125,7 @@ spec:
                 type: string
               app:
                 description: App is the device application name, e.g. "PlusPlugUK".
+                maxLength: 64
                 type: string
               authEnabled:
                 description: AuthEnabled reports whether the device requires digest
@@ -115,6 +139,8 @@ spec:
                   releases are ignored. Refreshed by the device controller, which
                   holds the profile's password: Sys.GetStatus needs credentials on
                   an auth-enabled device, so the discovery sweeper cannot read it.
+                maxLength: 64
+                pattern: ^[0-9A-Za-z._-]{1,64}$
                 type: string
               conditions:
                 description: Conditions describe the device's reconciliation state.
@@ -176,9 +202,15 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              deviceID:
+                description: |-
+                  DeviceID is the id the device reported in its last probe answer, e.g.
+                  "shellyplusplugs-3c8a1fec8e3c".
+                type: string
               deviceName:
                 description: DeviceName is the name currently configured on the device
                   itself.
+                maxLength: 128
                 type: string
               driftedSections:
                 description: |-
@@ -189,6 +221,7 @@ spec:
                 type: array
               firmware:
                 description: Firmware identifier, e.g. "20241011-114449/1.4.4-g6d2a586".
+                maxLength: 128
                 type: string
               gen:
                 description: Gen is the Shelly RPC API generation (2, 3, or 4).
@@ -238,6 +271,7 @@ spec:
                 type: string
               mac:
                 description: MAC as reported by the device (uppercase hex, no separators).
+                maxLength: 17
                 type: string
               matchedProfile:
                 description: MatchedProfile is the ShellyProfile currently governing
@@ -247,6 +281,7 @@ spec:
                 description: |-
                   Model is the device model identifier as reported by the device,
                   e.g. "SNPL-00112UK".
+                maxLength: 64
                 type: string
               online:
                 description: Online is true while the device answers discovery sweeps.

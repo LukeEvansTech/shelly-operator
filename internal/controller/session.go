@@ -13,7 +13,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
-	"github.com/LukeEvansTech/shelly-operator/internal/drift"
 	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
 )
@@ -47,21 +46,20 @@ func (r *ShellyDeviceReconciler) currentDevice(ctx context.Context, start *shell
 
 // sendCheck runs before every request of this run, so a withdrawn approval or
 // a removed registry entry also stops a run that has already started.
-func (r *ShellyDeviceReconciler) sendCheck(start *shellyv1alpha1.ShellyDevice) func(context.Context) error {
+func (r *ShellyDeviceReconciler) sendCheck(start *shellyv1alpha1.ShellyDevice, gate *registration) func(context.Context) error {
 	return func(ctx context.Context) error {
 		if _, err := r.currentDevice(ctx, start); err != nil {
 			return err
 		}
-		err := r.checkRegistered(ctx, start)
+		if !r.DevicePolicy.NeedsRegistry() {
+			return nil
+		}
+		err := gate.check(ctx, r, start)
 		if err == nil || errors.Is(err, fleet.ErrNotRegistered) {
 			return err
 		}
 		return fmt.Errorf("%w: %w", errApprovalRead, err)
 	}
-}
-
-func (r *ShellyDeviceReconciler) checkRegistered(ctx context.Context, dev *shellyv1alpha1.ShellyDevice) error {
-	return fleet.CheckRegistered(ctx, r.Reader, dev, r.RegistryName, r.DevicePolicy)
 }
 
 // finishUnregistered ends a run for a device that may not be managed because
@@ -72,7 +70,7 @@ func (r *ShellyDeviceReconciler) checkRegistered(ctx context.Context, dev *shell
 func (r *ShellyDeviceReconciler) finishUnregistered(ctx context.Context, dev *shellyv1alpha1.ShellyDevice, err error) (ctrl.Result, error) {
 	if errors.Is(err, fleet.ErrNotRegistered) {
 		r.pruneClients(client.ObjectKeyFromObject(dev), nil)
-		err = r.stampRegistry(ctx, dev)
+		err = r.stampEntry(ctx, dev, fleet.RegistryEntry{})
 		if apierrors.IsConflict(err) {
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
@@ -83,22 +81,6 @@ func (r *ShellyDeviceReconciler) finishUnregistered(ctx context.Context, dev *sh
 	}
 	return r.finish(ctx, dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
 		err.Error(), nil, dev.Status.MatchedProfile)
-}
-
-// mayContinue checks, after the registry labels were stamped, that the
-// approval is the one this run started with. When the policy needs the
-// registry, the new labels must also still select the same profile.
-func (r *ShellyDeviceReconciler) mayContinue(
-	start, dev *shellyv1alpha1.ShellyDevice, profile *shellyv1alpha1.ShellyProfile, profiles []shellyv1alpha1.ShellyProfile,
-) bool {
-	if !sameApproval(start, dev) {
-		return false
-	}
-	if !r.DevicePolicy.NeedsRegistry() {
-		return true
-	}
-	match, _ := drift.MatchProfile(dev, profiles)
-	return match != nil && match.Name == profile.Name
 }
 
 func (r *ShellyDeviceReconciler) readConfig(ctx context.Context, dev *shellyv1alpha1.ShellyDevice, c *shelly.Client, hadAuth bool) (map[string]json.RawMessage, error) {
@@ -127,7 +109,7 @@ func (r *ShellyDeviceReconciler) readConfig(ctx context.Context, dev *shellyv1al
 
 func (r *ShellyDeviceReconciler) configFailure(ctx context.Context, dev *shellyv1alpha1.ShellyDevice, c *shelly.Client, password, profile string, err error) (ctrl.Result, error) {
 	if errors.Is(err, fleet.ErrNotRegistered) {
-		// Removed during this run. The next one records it.
+		// The registration check at the end of the run records the removal.
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	reason := shellyv1alpha1.ReasonConfigFetchFailed
@@ -184,6 +166,11 @@ func (r *ShellyDeviceReconciler) applyAuth(ctx context.Context, c *shelly.Client
 		return fmt.Errorf("probing for device id: %w", err)
 	}
 	if enable {
+		if r.DevicePolicy.NeedsRegistry() {
+			if err := shelly.CheckSend(ctx); err != nil {
+				return err
+			}
+		}
 		// Write ahead of the RPC. A restart or lost response after SetAuth
 		// must not re-open first enrollment. This attempt alone can enroll.
 		if shellyv1alpha1.AuthRequired(&dev.Status) {

@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
+	"github.com/LukeEvansTech/shelly-operator/internal/drift"
 	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 )
 
@@ -66,11 +67,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		done.RequeueAfter = registryInterval
 	}
 	var devs shellyv1alpha1.ShellyDeviceList
-	if err := r.List(ctx, &devs, client.InNamespace(r.Namespace)); err != nil {
+	var inventoryErr error
+	if r.DevicePolicy.NeedsRegistry() {
+		inventoryErr = r.reader().List(ctx, &devs, client.InNamespace(r.Namespace))
+		if inventoryErr == nil {
+			inventoryErr = r.dropUnregistered(ctx, devs.Items)
+		}
+		if inventoryErr != nil {
+			// Publish an empty list if the destination is still writable.
+			// Return the read error afterwards so the controller retries.
+			devs.Items = nil
+			done = ctrl.Result{}
+			inventoryErr = fmt.Errorf("exporterfeed: checking inventory: %w", inventoryErr)
+		}
+	} else if err := r.List(ctx, &devs, client.InNamespace(r.Namespace)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("exporterfeed: list devices: %w", err)
-	}
-	if err := r.dropUnregistered(ctx, devs.Items); err != nil {
-		return ctrl.Result{}, fmt.Errorf("exporterfeed: %w", err)
 	}
 	rendered, err := RenderConfig(devs.Items, r.Options)
 	if err != nil {
@@ -93,13 +104,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.Create(ctx, &cm); err != nil {
 			return ctrl.Result{}, fmt.Errorf("exporterfeed: create %s: %w", r.ConfigMapName, err)
 		}
-		return done, nil
+		return done, inventoryErr
 	case err != nil:
 		return ctrl.Result{}, fmt.Errorf("exporterfeed: get %s: %w", r.ConfigMapName, err)
 	}
 
 	if cm.Data[dataKey] == rendered {
-		return done, nil
+		return done, inventoryErr
 	}
 	if cm.Data == nil {
 		cm.Data = map[string]string{}
@@ -108,7 +119,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.Update(ctx, &cm); err != nil {
 		return ctrl.Result{}, fmt.Errorf("exporterfeed: update %s: %w", r.ConfigMapName, err)
 	}
-	return done, nil
+	return done, inventoryErr
 }
 
 // dropUnregistered clears the approval, in this copy of the list, of each
@@ -122,12 +133,38 @@ func (r *Reconciler) dropUnregistered(ctx context.Context, devs []shellyv1alpha1
 	if err != nil {
 		return err
 	}
+	var profiles shellyv1alpha1.ShellyProfileList
+	if r.DevicePolicy == fleet.PolicyOwnPassword {
+		if err := r.reader().List(ctx, &profiles, client.InNamespace(r.Namespace)); err != nil {
+			return err
+		}
+	}
 	for i := range devs {
-		if ok, err := registry.Has(devs[i].Name); err != nil || !ok {
-			devs[i].Spec.Approval = nil
+		dev := &devs[i]
+		ok, err := registry.Has(dev.Name)
+		if err != nil || !ok || !dev.DeletionTimestamp.IsZero() ||
+			shellyv1alpha1.DeviceObjectName(dev.Status.MAC) != dev.Name {
+			dev.Spec.Approval = nil
+			continue
+		}
+		if r.DevicePolicy == fleet.PolicyOwnPassword && !r.hasPassword(ctx, dev, profiles.Items) {
+			dev.Spec.Approval = nil
 		}
 	}
 	return nil
+}
+
+// Check eligibility only. The rendered inventory never contains credentials.
+func (r *Reconciler) hasPassword(ctx context.Context, dev *shellyv1alpha1.ShellyDevice, profiles []shellyv1alpha1.ShellyProfile) bool {
+	if !dev.Status.Online || !fleet.Approved(dev) || !shellyv1alpha1.DiscoveryReady(dev) {
+		return false
+	}
+	profile, _ := drift.MatchProfile(dev, profiles)
+	if profile == nil || fleet.CheckRegistered(ctx, r.reader(), dev, r.RegistryName, r.DevicePolicy) != nil {
+		return false
+	}
+	password, err := fleet.ResolveDevicePassword(ctx, r.reader(), dev, profile.Spec.Config.Auth, r.DevicePolicy)
+	return err == nil && password != ""
 }
 
 func inventoryChanged(oldDev, newDev *shellyv1alpha1.ShellyDevice) bool {

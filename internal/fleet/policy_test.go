@@ -108,8 +108,15 @@ func TestResolveDevicePassword(t *testing.T) {
 			}
 		})
 	}
-	// A profile without a reference sends no password under any policy.
-	if got, err := ResolveDevicePassword(t.Context(), stubReader{}, dev(""), nil, PolicyOwnPassword); err != nil || got != "" {
-		t.Errorf("no auth section: got length %d, err %v", len(got), err)
+	for _, p := range []DevicePolicy{PolicyApproved, PolicyRegistered, PolicyOwnPassword} {
+		for _, section := range []*shellyv1alpha1.AuthSection{nil, {}} {
+			got, err := ResolveDevicePassword(t.Context(), stubReader{}, dev(""), section, p)
+			if got != "" || (err != nil) != (p == PolicyOwnPassword) {
+				t.Errorf("%s without reference: got length %d, err %v", p, len(got), err)
+			}
+		}
+	}
+	if _, err := ResolveDevicePassword(t.Context(), stubReader{}, dev(""), auth, PolicyOwnPassword); err == nil {
+		t.Error("missing Secret must stop the read")
 	}
 }

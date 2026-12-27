@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
+	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
 )
 
@@ -95,7 +97,8 @@ func (r *ShellyDeviceReconciler) updateIfAvailable(
 	}
 	done := attempt.DeepCopy()
 	done.Error = callErr.Error()
-	done.Refused = shelly.IsRefusal(callErr)
+	// A registry check can stop the call before it leaves the controller.
+	done.Refused = shelly.IsRefusal(callErr) || errors.Is(callErr, fleet.ErrNotRegistered) || errors.Is(callErr, errEntryChanged)
 	if r.Recorder != nil {
 		msg := fmt.Sprintf("Shelly.Update to %s refused: %v", sys.availableFirmware, callErr)
 		if !done.Refused {

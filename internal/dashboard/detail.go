@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"html/template"
+	"maps"
 	"net/http"
 	"regexp"
 	"sort"
@@ -79,8 +80,9 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	var release func()
 	// Live diff only when reachable, approved and governed by a profile.
 	live := dev.Status.Online && fleet.Approved(&dev) && profile != nil
+	var entry string
 	registered := func(ctx context.Context) error {
-		return fleet.CheckRegistered(ctx, s.Reader, &dev, s.RegistryName, s.DevicePolicy)
+		return s.checkLiveDevice(ctx, &dev, &entry)
 	}
 	if live {
 		if err := registered(ctx); err != nil {
@@ -89,8 +91,9 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if live {
-		// Repeat the registry check before each request to the device.
-		ctx = shelly.WithSendCheck(ctx, registered)
+		if s.DevicePolicy.NeedsRegistry() {
+			ctx = shelly.WithSendCheck(ctx, registered)
+		}
 		release = s.tryLiveRead()
 		if release == nil {
 			view.Message = appendMsg(view.Message, "Live reads busy. Showing stored status.")
@@ -106,9 +109,19 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if live {
+		// The first probe can take several seconds.
+		if err := registered(ctx); err != nil {
+			view.Message = appendMsg(view.Message, diagnostic("Registry check failed.", err))
+			render(w, deviceTmpl, view)
+			return
+		}
 		password, pwErr := fleet.ResolveDevicePassword(ctx, s.Reader, &dev, profile.Spec.Config.Auth, s.DevicePolicy)
 		if pwErr != nil {
 			view.Message = appendMsg(view.Message, diagnostic("Password secret unavailable.", pwErr))
+			if s.DevicePolicy.NeedsRegistry() {
+				render(w, deviceTmpl, view)
+				return
+			}
 		}
 		c := shelly.NewDeviceClient(dev.Spec.Approval.Address, dev.Name, dev.Spec.Approval.DeviceID, password, s.HTTP)
 		if shellyv1alpha1.AuthRequired(&dev.Status) {
@@ -151,6 +164,36 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	render(w, deviceTmpl, view)
+}
+
+// Check the same approval and entry for the entire live read.
+func (s *Server) checkLiveDevice(ctx context.Context, dev *shellyv1alpha1.ShellyDevice, entry *string) error {
+	if !s.DevicePolicy.NeedsRegistry() {
+		return nil
+	}
+	var current shellyv1alpha1.ShellyDevice
+	if err := s.Reader.Get(ctx, client.ObjectKeyFromObject(dev), &current); err != nil {
+		return err
+	}
+	if !current.DeletionTimestamp.IsZero() || current.UID != dev.UID || current.Generation != dev.Generation ||
+		!current.Status.Online || !fleet.Approved(&current) || !shellyv1alpha1.DiscoveryReady(&current) ||
+		current.Status.DeviceID != dev.Status.DeviceID || current.Status.Address != dev.Status.Address ||
+		shellyv1alpha1.DeviceObjectName(current.Status.MAC) != dev.Name || !maps.Equal(current.Labels, dev.Labels) {
+		return fleet.ErrOtherDevice
+	}
+	reg, err := fleet.ReadRegistry(ctx, s.Reader, current.Namespace, s.RegistryName)
+	if err != nil {
+		return err
+	}
+	ok, err := reg.Has(dev.Name)
+	if err != nil {
+		return err
+	}
+	if !ok || (*entry != "" && *entry != reg[dev.Name]) {
+		return fleet.ErrNotRegistered
+	}
+	*entry = reg[dev.Name]
+	return nil
 }
 
 type profileRow struct {

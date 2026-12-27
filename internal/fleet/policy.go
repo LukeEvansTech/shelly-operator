@@ -71,8 +71,17 @@ func CheckRegistered(ctx context.Context, reader client.Reader, dev *shellyv1alp
 // PolicyRegistered then falls back to the key that the profile names. An
 // empty value is an error, so that it cannot stand in for either password.
 func ResolveDevicePassword(ctx context.Context, reader client.Reader, dev *shellyv1alpha1.ShellyDevice, auth *shellyv1alpha1.AuthSection, policy DevicePolicy) (string, error) {
-	if !policy.NeedsRegistry() || auth == nil || auth.PasswordSecretRef == nil || reader == nil {
+	if !policy.NeedsRegistry() {
 		return ResolvePassword(ctx, reader, dev.Namespace, auth)
+	}
+	if auth == nil || auth.PasswordSecretRef == nil {
+		if policy == PolicyRegistered {
+			return "", nil
+		}
+		return "", errors.New("device password requires spec.config.auth.passwordSecretRef")
+	}
+	if reader == nil {
+		return "", errors.New("device password requires a direct reader")
 	}
 	ref := auth.PasswordSecretRef
 	keys := []string{dev.Name}

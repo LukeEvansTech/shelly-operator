@@ -19,10 +19,12 @@ func TestLiveReadFollowsDevicePolicy(t *testing.T) {
 		policy fleet.DevicePolicy
 		key    string // the registry has one entry, under this key
 		live   bool
+		secret bool
 	}{
-		{"approved", fleet.PolicyApproved, "other", true},
-		{"registered", fleet.PolicyRegistered, name, true},
-		{"not registered", fleet.PolicyRegistered, "other", false},
+		{"approved", fleet.PolicyApproved, "other", true, true},
+		{"registered", fleet.PolicyRegistered, name, true, true},
+		{"not registered", fleet.PolicyRegistered, "other", false, false},
+		{"own key absent", fleet.PolicyOwnPassword, name, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ns := newNamespace(t)
@@ -43,6 +45,15 @@ func TestLiveReadFollowsDevicePolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			if tc.policy.NeedsRegistry() {
+				secret := &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "fixture", Labels: map[string]string{fleet.LabelCredential: "true"}},
+					StringData: map[string]string{"value": "fixture"},
+				}
+				if err := k8sClient.Create(t.Context(), secret); err != nil {
+					t.Fatal(err)
+				}
+			}
 			s := newServer(ns)
 			reader := &liveReader{Reader: s.Reader}
 			s.Reader, s.RegistryName, s.DevicePolicy = reader, cm.Name, tc.policy
@@ -52,8 +63,8 @@ func TestLiveReadFollowsDevicePolicy(t *testing.T) {
 			if got := len(fake.RecordedCalls()) > 0; got != tc.live {
 				t.Errorf("live read = %t, want %t", got, tc.live)
 			}
-			if got := reader.secrets.Load() > 0; got != tc.live {
-				t.Errorf("Secret read = %t, want %t", got, tc.live)
+			if got := reader.secrets.Load() > 0; got != tc.secret {
+				t.Errorf("Secret read = %t, want %t", got, tc.secret)
 			}
 		})
 	}

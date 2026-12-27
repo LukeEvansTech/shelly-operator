@@ -56,9 +56,9 @@ Use a fixed address (a DHCP reservation) to avoid interruptions. An entry
 in the name map or the registry does not grant approval. The operator can
 also require a registry entry: see [Device policy](#device-policy).
 
-Before it sends credentials or configuration, the operator asks the address
-for its MAC. If another device has taken the address, that device gets
-nothing.
+Before each management RPC, the operator checks that the address reports
+the approved ID and a MAC matching the object name. Use independent
+inventory records to verify that pair and reserve the address.
 
 To approve several devices at once, write the approvals to a file, check
 each line against the devices you own, and apply it:
@@ -87,21 +87,34 @@ next to its approval before the operator manages it:
 | `registered`         | required       | the device's own key, else the key the profile names |
 | `own-password`       | required       | the device's own key only                            |
 
-A registry entry is a key in the registry ConfigMap (`--registry-configmap`)
-equal to the ShellyDevice's object name, with a JSON object as its value. A
-device without one reports `InSync` as Unknown/`NotRegistered`. The
-controller checks the entry before it reads the profile's Secrets and again
-before every request to the device. The dashboard's live view does the same,
-and the exporter feed lists registered devices only. The feed looks at the
-registry once a minute. If the ConfigMap is missing, no device is
-registered. If it cannot be read, or an entry is not valid JSON, the
-operator sends nothing to the devices concerned.
+Both non-default policies require a nonempty `--registry-configmap`
+(default `shelly-registry`). Use the new operator image before setting
+either policy. Each key is the device object name, derived from the MAC
+reported by the device, in lowercase without separators. Each value must
+decode as a registry object. Even `{}` counts. A missing ConfigMap or key,
+a blank value and JSON null count as absent.
 
-When an entry is removed, the operator stops sending requests to the device
-and removes the labels that came from the entry. It does not change the
-device, which keeps its settings and its password. The approval stays in the
-spec and applies again when the entry returns with the same ID and address.
-To retire a device for good, remove `spec.approval` as well.
+These policies check the entry before each profile Secret read and each
+management request, including retries. The dashboard verifies identity
+with a read-only probe before resolving a password. Discovery continues to
+probe addresses and maintain records under all three policies. Registry
+reads and device requests are separate operations. A change cannot recall
+a request already in progress.
+
+On reconciliation, a missing entry clears registry labels and the note,
+retires the session and gives `InSync` Unknown/`NotRegistered`. The device
+keeps its settings. The controller checks again on the next scheduled run
+or device event. If the entry returns, the original approval still applies
+when the ID and address match. To retire a device, withdraw approval too.
+After interrupted enrollment, follow [Device authentication](#device-authentication).
+
+The exporter feed checks the registry on inventory changes and schedules a
+refresh once a minute. With `own-password` it also checks for a usable
+device key. It writes only host and identity information. An exporter is
+a separate client with its own credentials. Verify per-device credential
+support and restart or reload it after inventory changes. Allow time for
+reconciliation, ConfigMap delivery and reload. If updates fail, consumers
+can keep an earlier list. Stop polling separately for immediate removal.
 
 A device's own password is a key equal to its object name, in the Secret
 that the profile's `passwordSecretRef` names:
@@ -112,25 +125,38 @@ stringData:
   "3c8a1fec8e3c": <password of this device>
 ```
 
-Adding or changing a key does not change the password on a device. The
-operator sets a password only when it turns authentication on. To give a
-device that already has authentication its own password, one device at a time:
+With `registered`, only an absent device key permits fallback. An empty
+selected key is an error. With `own-password`, every matched profile needs
+a password reference and every device needs its own nonempty key. Missing
+credentials produce Unknown/`CredentialsError` and stop reconciliation.
+Use distinct random values. The operator does not compare them for uniqueness.
 
-1. Set the policy to `registered`.
-2. Pin the device (`spec.profileRef`) to a copy of its profile that has no
-   selector, `auth.enable: false` and the same `passwordSecretRef`. Wait until
-   `status.authEnabled` is no longer true. Restrict access to the device
-   until step 4 is done.
-3. Add the device's key to the Secret and wait until the Secret has it.
-4. Restore the device's earlier `spec.profileRef`. The operator turns
-   authentication on with the new password.
+Changing the key changes the next login. It does not rotate an enabled
+password. When auth is off, an enforcing profile with `auth.enable: true`
+can set the selected password. To migrate one device at a time:
 
-Other clients of the device need the new password too. The exporter feed
-holds no passwords, so check that the exporter can use one per device first.
-Use `own-password` when every managed device has its key. A device without
-one then reports Unknown/`CredentialsError`, and the controller sends it
-nothing. Before you go back to `approved`, return the devices to the shared
-password in the same way.
+1. Verify the running policy is `registered`. Check the entry, approval,
+   current protected login, and original profile selection. Save the old
+   credential and pin. Prepare other clients and restrict device access
+   **before** disabling auth. Stage the new value separately.
+2. Pin a selectorless enforce profile with only `auth.enable: false` and
+   the working `passwordSecretRef`. Wait for a current `InSync: True`,
+   the temporary profile and `AuthRequired: False` with reason `Disabled`.
+   A discovery observation alone does not confirm the change.
+3. Publish and verify the device key in the labelled Secret. Pin a
+   selectorless enforce profile with the same reference and only
+   `auth.enable: true`. Wait for auth on, current sync and a protected
+   read with the new password.
+4. Restore the exact original selection, including any previous pin.
+   Confirm it uses the same credential, check other clients and only then
+   lift restrictions. If the old login still works and the new one fails,
+   restore the previous Secret selection. Keep access restricted during
+   recovery and use [Device authentication](#device-authentication) if needed.
+
+Use `own-password` only after every managed device passes these checks.
+To return to the shared password, first select `registered` and repeat
+the procedure, removing each device key at step 3. Select `approved`
+only after verifying the shared logins.
 
 ### Accepting a firmware identity change
 

@@ -140,12 +140,12 @@ func TestDeviceRemovedFromRegistryAndAddedAgain(t *testing.T) {
 
 func TestRegistryEntryRemovedDuringRun(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		after  int32 // each RPC is an identity probe and a POST
-		reason string
+		name  string
+		after int32 // each RPC is an identity probe and a POST
 	}{
-		{"before the config read", 1, ""},
-		{"before the auth change", 5, shellyv1alpha1.ReasonApplyFailed},
+		{"before the config read", 1},
+		{"before the status read", 2},
+		{"before the auth change", 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ns := newNamespace(t)
@@ -168,8 +168,9 @@ func TestRegistryEntryRemovedDuringRun(t *testing.T) {
 			if sent.n.Load() != tc.after || fake.AuthEnabled() || len(r.clients) != 0 {
 				t.Fatalf("sent %d requests, want to stop after %d", sent.n.Load(), tc.after)
 			}
-			if inSyncReason(got) != tc.reason {
-				t.Errorf("InSync reason = %q, want %q", inSyncReason(got), tc.reason)
+			if inSyncReason(got) != shellyv1alpha1.ReasonNotRegistered || shellyv1alpha1.AuthRequired(&got.Status) {
+				t.Errorf("removal before enrollment: reason %q, auth required %t",
+					inSyncReason(got), shellyv1alpha1.AuthRequired(&got.Status))
 			}
 			got = reconcile(t, r, ns, name)
 			if sent.n.Load() != tc.after || inSyncReason(got) != shellyv1alpha1.ReasonNotRegistered {

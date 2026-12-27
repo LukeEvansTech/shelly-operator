@@ -83,6 +83,37 @@ func TestReconcileReportsTooManySwitches(t *testing.T) {
 	checkRefusedAnswer(t, ns, "aabbccddeeb1", fake, "17 switch components, more than the limit of 16")
 }
 
+func TestWifiRecheckReportsSwitchLimit(t *testing.T) {
+	ns := newNamespace(t)
+	cfg := make(map[string]map[string]any)
+	for i := range 17 {
+		cfg[fmt.Sprintf("switch:%d", i)] = map[string]any{}
+	}
+	fake := &shellytest.Device{ID: "fixture", MAC: "fixture", Gen: 2, RecheckConfig: cfg,
+		InitialConfig: map[string]map[string]any{
+			"wifi": {"sta": map[string]any{"enable": true, "ssid": "before"}},
+		},
+	}
+	srv := shellytest.New(fake)
+	defer srv.Close()
+	createDevice(t, ns, fake.MAC, hostOf(srv.URL), true, false, "")
+	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
+		Wifi: &shellyv1alpha1.WifiSection{
+			Sta: &shellyv1alpha1.WifiNetwork{Enable: new(true), SSID: "after"},
+		},
+	})
+	r, _ := newReconciler()
+	dev := reconcile(t, r, ns, fake.MAC)
+	if fake.ConfigSnapshot()["wifi"]["sta"].(map[string]any)["ssid"] != "after" {
+		t.Fatal("expected WiFi to be applied before verification")
+	}
+	cond := meta.FindStatusCondition(dev.Status.Conditions, shellyv1alpha1.ConditionInSync)
+	if cond == nil || cond.Status != metav1.ConditionUnknown || cond.Reason != shellyv1alpha1.ReasonConfigFetchFailed ||
+		!strings.Contains(cond.Message, "17 switch components, more than the limit of 16") {
+		t.Errorf("expected the verification limit, got %+v", cond)
+	}
+}
+
 // The reconcile deadline works through the context: a run of device writes
 // has to stop at the first call that the deadline cuts off.
 func TestApplyFirmwareStopsAtDeadline(t *testing.T) {

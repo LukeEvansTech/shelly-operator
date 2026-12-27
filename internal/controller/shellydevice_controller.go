@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -344,9 +345,10 @@ func (r *ShellyDeviceReconciler) runEnforce(
 	findings, applied, applyErr = r.enforceAndRecheck(ctx, c, dev, profile, desired, desiredName, password, wifiPw, findings, hadAuth)
 	if applyErr != nil {
 		if _, ok := errors.AsType[*recheckError](applyErr); ok {
-			// A recheck failure right after a wifi write is the expected
-			// migration outcome (the device moved networks), not an error.
-			if slices.Contains(applied, sectionWifi) {
+			// A transport failure can follow a network move. If we received
+			// a reply, preserve any validation or device error instead.
+			_, transportFailure := errors.AsType[*url.Error](applyErr)
+			if transportFailure && slices.Contains(applied, sectionWifi) {
 				res, err := r.finish(ctx, dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonWifiApplied,
 					withWarnings(fmt.Sprintf("wifi configuration applied; device no longer reachable at %s -- it may have moved networks; discovery will update the address when it reappears (ensure --discovery-cidrs covers the new subnet), then approve the new address", addr), warns), nil, profile.Name)
 				return findings, res, err, true

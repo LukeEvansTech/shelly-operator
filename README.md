@@ -25,10 +25,10 @@ implemented.
 ### Device approval
 
 The operator configures a device only after you approve it. Discovery
-records every device it finds, with the ID and address the device answered
-with, and leaves `spec.approval` unset. Until you set it, the `InSync`
-condition is Unknown/`PendingApproval`, the operator and the dashboard send
-the device no RPC calls, and no registry labels are stamped on it.
+records the reported ID and address and leaves `spec.approval` unset on new
+records. Until you approve a device, the controller and dashboard send it
+no management RPCs and the controller stamps no registry labels. Online, unpaused
+devices awaiting approval report `InSync` as Unknown/`PendingApproval`.
 
 To approve one device, copy `status.deviceID` and `status.address` into its
 spec, in your fleet repository or with a patch:
@@ -49,10 +49,11 @@ kubectl patch shellydevice 3c8a1fec8e3c -n <namespace> --type merge \
   -p '{"spec":{"approval":{"deviceID":"shellyplusplugs-3c8a1fec8e3c","address":"10.32.8.38"}}}'
 ```
 
-An approval holds for that ID at that address. When either one changes, the
-device goes back to `PendingApproval` until you update `spec.approval`, so
-give devices a fixed address (a DHCP reservation). An entry in the name map
-or the registry is not an approval. To withdraw one, remove `spec.approval`.
+An approval stays in the spec until you change or remove it. It applies
+only while the ID and address match and applies again automatically when
+the approved pair returns. To withdraw it, remove `spec.approval`.
+Use a fixed address (a DHCP reservation) to avoid interruptions. An entry
+in the name map or the registry does not grant approval.
 
 Before it sends credentials or configuration, the operator asks the address
 for its MAC. If another device has taken the address, that device gets
@@ -64,7 +65,7 @@ each line against the devices you own, and apply it:
 ```sh
 kubectl get shellydevices -n <namespace> -o json | jq '{
   apiVersion: "v1", kind: "List",
-  items: [.items[] | select(.status.deviceID and .status.address) | {
+  items: [.items[] | select((.status.deviceID // "") != "" and (.status.address // "") != "") | {
     apiVersion, kind,
     metadata: {name: .metadata.name, namespace: .metadata.namespace},
     spec: {approval: {deviceID: .status.deviceID, address: .status.address}}
@@ -202,8 +203,27 @@ spec:
 
 A missing Secret, a missing key and a missing label all give the same
 message, and the device's `InSync` condition is Unknown/`CredentialsError`
-until the reference resolves. Label existing Secrets before you upgrade
-from a release that did not need the label.
+until the reference resolves.
+
+#### Before upgrading to a release that requires the label
+
+Start with every profile in each device namespace. A list of labelled
+Secrets alone cannot identify missing labels. Set `NAMESPACE` to the
+namespace to check and list the references without reading Secret values.
+
+```sh
+kubectl get shellyprofiles -n "${NAMESPACE:?Set NAMESPACE first}" -o json | jq -r '
+  .items[] as $p | $p.spec.config |
+  [.auth.passwordSecretRef, .wifi.sta.passSecretRef, .wifi.sta1.passSecretRef][] |
+  select(. != null) | [$p.metadata.namespace, $p.metadata.name, .name, .key] | @tsv'
+```
+
+For each row, confirm that the named Secret exists in that namespace,
+has the label `shelly.thirdimpact.io/credential=true` and includes the
+requested key in its data. Compare key names only. If a Secret is generated,
+update the target template and verify the resulting Secret before upgrading.
+A missing requirement in any of the three references stops configuration
+checks for devices using that profile.
 
 ### Device UI (LED ring, night mode, button)
 
@@ -267,11 +287,16 @@ external health probes before enabling this one.
 
 ## Install (Helm)
 
-The chart and image are published to GHCR on each release:
+The chart and image are published to GHCR on each release. Set
+`CHART_VERSION` to a published chart version without the leading `v`.
+This example switches the dashboard off explicitly across chart versions.
+To enable it, check which dashboard settings your chosen chart and image
+support.
 
 ```sh
 helm install shelly-operator oci://ghcr.io/lukeevanstech/charts/shelly-operator \
-  --version 0.1.0 \
+  --version "${CHART_VERSION:?Set CHART_VERSION to a released version}" \
+  --set dashboard.enabled=false \
   --namespace shelly-operator --create-namespace \
   --set 'discovery.cidrs={10.32.8.0/24}'
 ```
@@ -290,18 +315,17 @@ Key values (see `charts/shelly-operator/values.yaml` for the full list):
 - `dashboard.enabled` / `dashboard.bind`: the read-only dashboard
   (default off; `:8090` when on).
 
-Discovered devices start in `PendingApproval`: see
-[Device approval](#device-approval).
+See [Device approval](#device-approval) before enabling management.
 
 ### Upgrading to a version with device approval
 
-Devices from an earlier version have no `spec.approval`. After the upgrade
-they all show `PendingApproval`: drift checks, enforcement, and
-operator-started firmware updates and reboots stop until you approve them.
-Devices retain their current configuration and discovery continues.
-`shelly_device_in_sync` reads 0 and
-`shelly_device_in_sync_reason` carries `PendingApproval` in the meantime, so
-expect alerts on those series.
+Devices upgraded from a version without approval have no `spec.approval`.
+They keep their configuration. Until approval, the operator skips drift
+checks and enforcement and initiates no firmware updates or reboots.
+Paused devices report `Paused`. Other offline devices report `Offline`.
+For online, unpaused devices awaiting approval, `shelly_device_in_sync`
+reads 0 and `shelly_device_in_sync_reason` carries `PendingApproval`.
+Expect alerts on those series.
 
 If the feed is enabled, upgrade the exporter to a version that checks
 `expectedDeviceID` before upgrading the operator. Arrange for the exporter
@@ -316,9 +340,14 @@ Devices leave the inventory until approved.
    kubectl apply --server-side --force-conflicts -f charts/shelly-operator/crds/
    ```
 
-2. Upgrade the operator and wait for one discovery sweep, which fills in
+2. Upgrade the operator. Set `discovery.cidrs` (or `--discovery-cidrs`)
+   to cover the devices. With discovery disabled, waiting cannot populate
    `status.deviceID`.
-3. Approve the fleet with the commands under
+3. After a sweep, compare the recorded IDs and addresses with your inventory.
+   Check discovery logs for ambiguous replies and creation limits if records
+   are missing. Resolve discrepancies and leave devices with missing or
+   unverified identities out of the approval file.
+4. Review the file before applying it as described under
    [Device approval](#device-approval).
 
 ## Getting Started

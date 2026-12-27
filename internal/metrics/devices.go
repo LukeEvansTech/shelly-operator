@@ -126,8 +126,11 @@ type DeviceCollector struct {
 	namespace      string
 	registryName   string
 
-	// mu guards lastRegistry: scrapes can run concurrently.
-	mu sync.Mutex
+	// mu guards the snapshot and read order. Ignore late completions
+	// when a newer scrape already obtained a successful result.
+	mu          sync.Mutex
+	started     uint64
+	lastSuccess uint64
 	// lastRegistry is the result of the last successful registry read. It
 	// keeps the labels stable while the registry cannot be read.
 	lastRegistry fleet.Registry
@@ -251,12 +254,18 @@ func (c *DeviceCollector) readRegistry(ctx context.Context) (fleet.Registry, boo
 	ctx, cancel := context.WithTimeout(ctx, registryReadTimeout)
 	defer cancel()
 
+	c.mu.Lock()
+	c.started++
+	seq := c.started
+	c.mu.Unlock()
+
 	// Read outside the lock so a slow read does not hold up other scrapes.
 	registry, err := fleet.ReadRegistry(ctx, c.registryReader, c.namespace, c.registryName)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err == nil {
+	if err == nil && seq > c.lastSuccess {
+		c.lastSuccess = seq
 		c.lastRegistry = registry
 	}
 	return c.lastRegistry, err == nil

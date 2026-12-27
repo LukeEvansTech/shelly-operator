@@ -48,8 +48,7 @@ type ShellyDeviceSpec struct {
 }
 
 // DeviceApproval is the identity a user approved. Both values are copied
-// from the device's status; when either one changes there, the device waits
-// for a new approval.
+// from the device's status. Approval applies whenever both values match.
 type DeviceApproval struct {
 	// DeviceID is the approved device id, equal to status.deviceID, e.g.
 	// "shellyplusplugs-3c8a1fec8e3c".

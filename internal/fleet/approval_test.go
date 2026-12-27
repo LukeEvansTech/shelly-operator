@@ -36,3 +36,23 @@ func TestApproved(t *testing.T) {
 		})
 	}
 }
+
+func TestApprovalWhenIdentityReturns(t *testing.T) {
+	d := dev("")
+	d.Spec.Approval = &shellyv1alpha1.DeviceApproval{DeviceID: "fixture", Address: "192.0.2.1"}
+	for _, step := range []struct {
+		id, address string
+		want        bool
+	}{
+		{"fixture", "192.0.2.1", true},
+		{"other", "192.0.2.1", false},
+		{"fixture", "192.0.2.1", true},
+		{"fixture", "192.0.2.2", false},
+		{"fixture", "192.0.2.1", true},
+	} {
+		d.Status.DeviceID, d.Status.Address = step.id, step.address
+		if Approved(d) != step.want {
+			t.Errorf("approval for %s at %s should be %t", step.id, step.address, step.want)
+		}
+	}
+}

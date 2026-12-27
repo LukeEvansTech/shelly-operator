@@ -67,7 +67,10 @@ type Device struct {
 	// New copies this into the internal config store.
 	InitialConfig map[string]map[string]any
 
-	// GetConfigErrorAfter, when > 0, fails Shelly.GetConfig calls after
+	// RecheckConfig replaces the reply after the first successful config read.
+	RecheckConfig map[string]map[string]any
+
+	// GetConfigErrorAfter, when > 0, drops the connection on config reads after
 	// the first N successful ones (simulates a device that answers the
 	// initial read but dies before verification).
 	GetConfigErrorAfter int
@@ -283,10 +286,13 @@ func (d *Device) handleRPC(w http.ResponseWriter, r *http.Request) {
 
 func (d *Device) handleGetConfig(w http.ResponseWriter, id int64) {
 	if d.GetConfigErrorAfter > 0 && d.getConfigCalls >= d.GetConfigErrorAfter {
-		writeJSON(w, rpcError(id, -108, "config read failed"))
-		return
+		panic(http.ErrAbortHandler)
 	}
 	d.getConfigCalls++
+	if d.getConfigCalls > 1 && d.RecheckConfig != nil {
+		writeJSON(w, rpcResult(id, d.RecheckConfig))
+		return
+	}
 	writeJSON(w, rpcResult(id, d.config))
 }
 

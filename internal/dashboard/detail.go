@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"encoding/json"
 	"html/template"
 	"net/http"
@@ -78,7 +79,18 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 	var release func()
 	// Live diff only when reachable, approved and governed by a profile.
 	live := dev.Status.Online && fleet.Approved(&dev) && profile != nil
+	registered := func(ctx context.Context) error {
+		return fleet.CheckRegistered(ctx, s.Reader, &dev, s.RegistryName, s.DevicePolicy)
+	}
 	if live {
+		if err := registered(ctx); err != nil {
+			view.Message = appendMsg(view.Message, diagnostic("Registry check failed.", err))
+			live = false
+		}
+	}
+	if live {
+		// Repeat the registry check before each request to the device.
+		ctx = shelly.WithSendCheck(ctx, registered)
 		release = s.tryLiveRead()
 		if release == nil {
 			view.Message = appendMsg(view.Message, "Live reads busy. Showing stored status.")
@@ -94,7 +106,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if live {
-		password, pwErr := fleet.ResolvePassword(ctx, s.Reader, dev.Namespace, profile.Spec.Config.Auth)
+		password, pwErr := fleet.ResolveDevicePassword(ctx, s.Reader, &dev, profile.Spec.Config.Auth, s.DevicePolicy)
 		if pwErr != nil {
 			view.Message = appendMsg(view.Message, diagnostic("Password secret unavailable.", pwErr))
 		}

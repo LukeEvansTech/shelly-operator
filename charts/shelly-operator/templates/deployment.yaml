@@ -41,6 +41,11 @@ spec:
                    unconditionally so nameMap="" becomes an explicit-empty flag,
                    which disables the name map. */}}
             - --name-map={{ .Values.nameMap }}
+            {{- /* approved is the default of the binary. Older images do not have
+                   the flag, so leave it out for that value. */}}
+            {{- if ne (.Values.devicePolicy | default "approved") "approved" }}
+            - --device-policy={{ .Values.devicePolicy }}
+            {{- end }}
             - --reconcile-interval={{ .Values.reconcileInterval }}
             - --firmware-update-spacing={{ .Values.firmwareUpdateSpacing }}
             {{- with .Values.exporterConfigMap }}

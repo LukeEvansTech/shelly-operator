@@ -73,6 +73,10 @@ type ShellyDeviceReconciler struct {
 	// lowercased MAC. "" disables the registry.
 	RegistryName string
 
+	// DevicePolicy says whether a device also needs a registry entry and a
+	// password of its own. "" is fleet.PolicyApproved, which needs neither.
+	DevicePolicy fleet.DevicePolicy
+
 	// Interval is the steady-state requeue (jittered, +/-10%); default 5m.
 	Interval time.Duration
 
@@ -167,6 +171,11 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 		return ctrl.Result{RequeueAfter: r.jitter()}, nil
 	}
 
+	// Before any profile or Secret is looked at.
+	if err := r.checkRegistered(ctx, &dev); err != nil {
+		return r.finishUnregistered(ctx, &dev, err)
+	}
+
 	inventoryStart := r.inventoryTarget(&dev)
 	var profiles shellyv1alpha1.ShellyProfileList
 	if err := r.List(ctx, &profiles, client.InNamespace(dev.Namespace)); err != nil {
@@ -185,7 +194,7 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, reason, msg, nil, "")
 	}
 
-	password, credErr := fleet.ResolvePassword(ctx, r.Reader, dev.Namespace, profile.Spec.Config.Auth)
+	password, credErr := fleet.ResolveDevicePassword(ctx, r.Reader, &dev, profile.Spec.Config.Auth, r.DevicePolicy)
 	if credErr != nil {
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonCredentialsError,
 			credErr.Error(), nil, profile.Name)
@@ -214,14 +223,11 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
 			err.Error(), nil, profile.Name)
 	}
-	if !sameApproval(start, &dev) {
+	if !r.mayContinue(start, &dev, profile, profiles.Items) {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 
-	ctx = shelly.WithSendCheck(ctx, func(ctx context.Context) error {
-		_, err := r.currentDevice(ctx, start)
-		return err
-	})
+	ctx = shelly.WithSendCheck(ctx, r.sendCheck(start))
 	c := r.deviceClient(key, start.Spec.Approval.DeviceID, password)
 	defer r.retireInvalid(ctx, start, c)
 	hadAuth := shellyv1alpha1.AuthRequired(&start.Status)

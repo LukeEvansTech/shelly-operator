@@ -24,6 +24,15 @@ discovery:
 # referenced Secret needs the label shelly.thirdimpact.io/credential: "true".
 deviceNamespace: ""
 
+# What a device needs before the operator manages it.
+#   approved      spec.approval alone (default)
+#   registered    also an entry in the shelly-registry ConfigMap; a password
+#                 stored under the device's object name replaces the shared one
+#   own-password  as registered, and without the shared password
+# See "Device policy" in the README before changing it. A value other than
+# approved needs an operator image that has the --device-policy flag.
+devicePolicy: approved
+
 # ConfigMap mapping lowercased MAC -> desired device name. "" disables.
 nameMap: shelly-names
 # Steady-state drift check interval per device (jittered).

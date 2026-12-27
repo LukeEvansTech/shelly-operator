@@ -53,7 +53,8 @@ An approval stays in the spec until you change or remove it. It applies
 only while the ID and address match and applies again automatically when
 the approved pair returns. To withdraw it, remove `spec.approval`.
 Use a fixed address (a DHCP reservation) to avoid interruptions. An entry
-in the name map or the registry does not grant approval.
+in the name map or the registry does not grant approval. The operator can
+also require a registry entry: see [Device policy](#device-policy).
 
 Before it sends credentials or configuration, the operator asks the address
 for its MAC. If another device has taken the address, that device gets
@@ -74,6 +75,62 @@ kubectl get shellydevices -n <namespace> -o json | jq '{
 
 kubectl apply --server-side --field-manager=device-approval -f approvals.json
 ```
+
+### Device policy
+
+`--device-policy` (`devicePolicy` in the chart) says what a device needs
+next to its approval before the operator manages it:
+
+| Value                | Registry entry | Device password                                      |
+| -------------------- | -------------- | ---------------------------------------------------- |
+| `approved` (default) | not needed     | the key that the profile names                       |
+| `registered`         | required       | the device's own key, else the key the profile names |
+| `own-password`       | required       | the device's own key only                            |
+
+A registry entry is a key in the registry ConfigMap (`--registry-configmap`)
+equal to the ShellyDevice's object name, with a JSON object as its value. A
+device without one reports `InSync` as Unknown/`NotRegistered`. The
+controller checks the entry before it reads the profile's Secrets and again
+before every request to the device. The dashboard's live view does the same,
+and the exporter feed lists registered devices only. The feed looks at the
+registry once a minute. If the ConfigMap is missing, no device is
+registered. If it cannot be read, or an entry is not valid JSON, the
+operator sends nothing to the devices concerned.
+
+When an entry is removed, the operator stops sending requests to the device
+and removes the labels that came from the entry. It does not change the
+device, which keeps its settings and its password. The approval stays in the
+spec and applies again when the entry returns with the same ID and address.
+To retire a device for good, remove `spec.approval` as well.
+
+A device's own password is a key equal to its object name, in the Secret
+that the profile's `passwordSecretRef` names:
+
+```yaml
+stringData:
+  password: <shared password>
+  "3c8a1fec8e3c": <password of this device>
+```
+
+Adding or changing a key does not change the password on a device. The
+operator sets a password only when it turns authentication on. To give a
+device that already has authentication its own password, one device at a time:
+
+1. Set the policy to `registered`.
+2. Pin the device (`spec.profileRef`) to a copy of its profile that has no
+   selector, `auth.enable: false` and the same `passwordSecretRef`. Wait until
+   `status.authEnabled` is no longer true. Restrict access to the device
+   until step 4 is done.
+3. Add the device's key to the Secret and wait until the Secret has it.
+4. Restore the device's earlier `spec.profileRef`. The operator turns
+   authentication on with the new password.
+
+Other clients of the device need the new password too. The exporter feed
+holds no passwords, so check that the exporter can use one per device first.
+Use `own-password` when every managed device has its key. A device without
+one then reports Unknown/`CredentialsError`, and the controller sends it
+nothing. Before you go back to `approved`, return the devices to the shared
+password in the same way.
 
 ### Accepting a firmware identity change
 
@@ -312,6 +369,8 @@ Key values (see `charts/shelly-operator/values.yaml` for the full list):
   online devices appear. As with dashboard reads, the feed waits for discovery
   to confirm the identity and labels. If online devices report different IDs
   at one host, that host stays out until the reports agree.
+- `devicePolicy`: whether a device also needs a registry entry and a password
+  of its own (default `approved`: neither). See [Device policy](#device-policy).
 - `dashboard.enabled` / `dashboard.bind`: the read-only dashboard
   (default off; `:8090` when on).
 

@@ -3,6 +3,7 @@ package exporterfeed
 import (
 	"context"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -17,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
+	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 )
 
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch
@@ -37,7 +39,16 @@ type Reconciler struct {
 	Namespace     string // device namespace (the ConfigMap lives here too)
 	ConfigMapName string
 	Options       Options
+
+	// RegistryName and DevicePolicy are those of the device controller. When
+	// the policy needs a registry entry, only devices with one are listed.
+	RegistryName string
+	DevicePolicy fleet.DevicePolicy
 }
+
+// registryInterval is how often the feed looks at the registry again when the
+// device policy needs it. ConfigMap changes are not watched.
+const registryInterval = time.Minute
 
 func (r *Reconciler) reader() client.Reader {
 	if r.Reader != nil {
@@ -47,11 +58,19 @@ func (r *Reconciler) reader() client.Reader {
 }
 
 // Reconcile re-renders the ConfigMap. The request key is ignored: the
-// trigger is "some device changed", the unit of work is the whole fleet.
-func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
+// trigger is "some device changed", the unit of work is the whole fleet. Only
+// the startup request repeats, so there is one timer and not one per device.
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var done ctrl.Result
+	if r.DevicePolicy.NeedsRegistry() && req == (ctrl.Request{}) {
+		done.RequeueAfter = registryInterval
+	}
 	var devs shellyv1alpha1.ShellyDeviceList
 	if err := r.List(ctx, &devs, client.InNamespace(r.Namespace)); err != nil {
 		return ctrl.Result{}, fmt.Errorf("exporterfeed: list devices: %w", err)
+	}
+	if err := r.dropUnregistered(ctx, devs.Items); err != nil {
+		return ctrl.Result{}, fmt.Errorf("exporterfeed: %w", err)
 	}
 	rendered, err := RenderConfig(devs.Items, r.Options)
 	if err != nil {
@@ -74,13 +93,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 		if err := r.Create(ctx, &cm); err != nil {
 			return ctrl.Result{}, fmt.Errorf("exporterfeed: create %s: %w", r.ConfigMapName, err)
 		}
-		return ctrl.Result{}, nil
+		return done, nil
 	case err != nil:
 		return ctrl.Result{}, fmt.Errorf("exporterfeed: get %s: %w", r.ConfigMapName, err)
 	}
 
 	if cm.Data[dataKey] == rendered {
-		return ctrl.Result{}, nil
+		return done, nil
 	}
 	if cm.Data == nil {
 		cm.Data = map[string]string{}
@@ -89,7 +108,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result
 	if err := r.Update(ctx, &cm); err != nil {
 		return ctrl.Result{}, fmt.Errorf("exporterfeed: update %s: %w", r.ConfigMapName, err)
 	}
-	return ctrl.Result{}, nil
+	return done, nil
+}
+
+// dropUnregistered clears the approval, in this copy of the list, of each
+// device that lacks the registry entry the policy needs. The device stays in
+// the list because RenderConfig compares the identities seen at an address.
+func (r *Reconciler) dropUnregistered(ctx context.Context, devs []shellyv1alpha1.ShellyDevice) error {
+	if !r.DevicePolicy.NeedsRegistry() {
+		return nil
+	}
+	registry, err := fleet.ReadRegistry(ctx, r.reader(), r.Namespace, r.RegistryName)
+	if err != nil {
+		return err
+	}
+	for i := range devs {
+		if ok, err := registry.Has(devs[i].Name); err != nil || !ok {
+			devs[i].Spec.Approval = nil
+		}
+	}
+	return nil
 }
 
 func inventoryChanged(oldDev, newDev *shellyv1alpha1.ShellyDevice) bool {

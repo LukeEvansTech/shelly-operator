@@ -412,8 +412,7 @@ func TestRecordSwapWithOneStatusConflict(t *testing.T) {
 	ctx := context.Background()
 	s := newTestSweeper(t)
 	now := time.Now()
-	first := strings.ToLower(t.Name())
-	second := first + "b"
+	const first, second = "aabbccddee5a", "aabbccddee5b"
 	mustRecord(t, s, now, answer(addrA, first), answer(addrB, second))
 	cached := &swapClient{Client: s.Client}
 	key := client.ObjectKey{Namespace: s.Namespace, Name: first}

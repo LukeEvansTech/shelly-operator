@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,10 +31,16 @@ func (r *liveReader) Get(ctx context.Context, key client.ObjectKey, obj client.O
 
 func TestLiveReadsShareSlots(t *testing.T) {
 	ns := newNamespace(t)
+	name := strings.Repeat("b", 12)
 	entered := make(chan struct{}, maxLiveReads+1)
 	release := make(chan struct{})
-	var calls atomic.Int32
+	var probes, calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/shelly" {
+			probes.Add(1)
+			_, _ = fmt.Fprintf(w, `{"id":%q,"mac":%q,"gen":2}`, name, name)
+			return
+		}
 		calls.Add(1)
 		entered <- struct{}{}
 		select {
@@ -45,7 +52,6 @@ func TestLiveReadsShareSlots(t *testing.T) {
 	defer srv.Close()
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
-	name := strings.Repeat("b", 12)
 	createDashDevice(t, ns, name, hostOf(srv.URL), true, "plugs", nil)
 	createDashProfile(t, ns, shellyv1alpha1.ProfileConfig{
 		Auth: &shellyv1alpha1.AuthSection{
@@ -69,13 +75,14 @@ func TestLiveReadsShareSlots(t *testing.T) {
 	}
 	code, body := get(t, s, "/device/"+name)
 	if code != http.StatusOK || !strings.Contains(body, "Live reads busy") ||
-		!strings.Contains(body, name) || calls.Load() != maxLiveReads || reader.secrets.Load() != maxLiveReads {
+		!strings.Contains(body, name) || probes.Load() != maxLiveReads ||
+		calls.Load() != maxLiveReads || reader.secrets.Load() != maxLiveReads {
 		t.Error("expected only stored status while busy")
 	}
 	unblock()
 	wg.Wait()
 	get(t, s, "/device/"+name)
-	if calls.Load() != maxLiveReads+1 || len(s.live) != 0 {
+	if probes.Load() != maxLiveReads+1 || calls.Load() != maxLiveReads+1 || len(s.live) != 0 {
 		t.Error("failed reads must release their slots")
 	}
 }

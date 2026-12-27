@@ -81,6 +81,8 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
+		// Check the MAC before reading a Secret. The client checks the full
+		// identity again after the lookup, immediately before each send.
 		if err := fleet.VerifyDevice(ctx, s.HTTP, dev.Status.Address, dev.Status.MAC); err != nil {
 			view.Message = appendMsg(view.Message, diagnostic("Device identity check failed.", err))
 			live = false
@@ -91,7 +93,10 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		if pwErr != nil {
 			view.Message = appendMsg(view.Message, diagnostic("Password secret unavailable.", pwErr))
 		}
-		c := shelly.NewDeviceClient(dev.Status.Address, dev.Name, password, s.HTTP)
+		c := shelly.NewDeviceClient(dev.Spec.Approval.Address, dev.Name, dev.Spec.Approval.DeviceID, password, s.HTTP)
+		if shellyv1alpha1.AuthRequired(&dev.Status) {
+			c.RequireAuth()
+		}
 		if actual, err := c.GetConfig(ctx); err == nil {
 			desired := drift.Render(profile.Spec.Config, name, actual)
 			findings, diffErr := drift.Diff(desired, actual)

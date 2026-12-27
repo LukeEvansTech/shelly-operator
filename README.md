@@ -74,6 +74,21 @@ kubectl get shellydevices -n <namespace> -o json | jq '{
 kubectl apply --server-side --field-manager=device-approval -f approvals.json
 ```
 
+### Device authentication
+
+The operator checks the approved device ID and the object name derived from
+the MAC before each RPC attempt. The digest realm must equal the full ID.
+Once authentication has been observed or enrollment starts, the
+`AuthRequired` status condition persists across sweeps and restarts.
+The separate `status.authEnabled` field still reports the latest observation.
+A successful explicit disable through the profile clears the requirement.
+
+If enrollment is interrupted or the device is reset, confirm its identity
+and restore authentication on the device using the profile credential.
+The operator requires a fresh challenge before changing auth or Wi-Fi
+settings on an enrolled device. After a Wi-Fi write it starts a new session
+for the verification read.
+
 ### WiFi migration
 
 `spec.config.wifi` manages the device's client networks: `sta` (primary)

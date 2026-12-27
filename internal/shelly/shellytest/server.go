@@ -116,8 +116,19 @@ type Call struct {
 	Params json.RawMessage
 }
 
+// Server associates a test endpoint with its fixture for its lifetime.
+type Server struct {
+	*httptest.Server
+}
+
+// Close removes the fixture before the port can be reused.
+func (s *Server) Close() {
+	fixtureIDs.Delete(strings.TrimPrefix(s.URL, "http://"))
+	s.Server.Close()
+}
+
 // New starts the fake device. The caller must Close the returned server.
-func New(d *Device) *httptest.Server {
+func New(d *Device) *Server {
 	d.config = make(map[string]map[string]any, len(d.InitialConfig))
 	for comp, cfg := range d.InitialConfig {
 		d.config[comp] = merge(nil, cfg)
@@ -135,7 +146,20 @@ func New(d *Device) *httptest.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /shelly", d.handleProbe)
 	mux.HandleFunc("POST /rpc", d.handleRPC)
-	return httptest.NewServer(mux)
+	srv := httptest.NewServer(mux)
+	fixtureIDs.Store(strings.TrimPrefix(srv.URL, "http://"), d.ID)
+	return &Server{Server: srv}
+}
+
+var fixtureIDs sync.Map
+
+// FixtureID returns the ID supplied by the test at setup, without a probe.
+// Unreachable and non-device fixtures use the supplied default.
+func FixtureID(addr, fallback string) string {
+	if id, ok := fixtureIDs.Load(addr); ok && id.(string) != "" {
+		return id.(string)
+	}
+	return fallback
 }
 
 // RecordedCalls returns a copy of the RPC calls that passed auth, in order.

@@ -153,6 +153,15 @@ func TestApprovalEndsWhenIdentityChanges(t *testing.T) {
 				t.Errorf("sent %d requests to a device awaiting approval", got-before)
 			}
 
+			if tc.name == "id" {
+				// The new approval also has to match the live fixture.
+				replacement := shellytest.New(&shellytest.Device{ID: dev.Status.DeviceID, MAC: mac, Gen: 2})
+				defer replacement.Close()
+				dev.Status.Address = hostOf(replacement.URL)
+				if err := k8sClient.Status().Update(ctx, dev); err != nil {
+					t.Fatal(err)
+				}
+			}
 			dev.Spec.Approval = &shellyv1alpha1.DeviceApproval{
 				DeviceID: dev.Status.DeviceID, Address: dev.Status.Address,
 			}

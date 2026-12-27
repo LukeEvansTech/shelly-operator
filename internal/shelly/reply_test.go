@@ -101,7 +101,11 @@ func TestCallRetriesAfterLongErrorReply(t *testing.T) {
 	for _, status := range []int{http.StatusUnauthorized, http.StatusTooManyRequests} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			var hits atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method == http.MethodGet {
+					_, _ = w.Write([]byte(`{"mac":"unit","id":"dev1"}`))
+					return
+				}
 				if hits.Add(1) > 1 {
 					_, _ = w.Write([]byte(`{"id":1,"result":{"mac":"AABBCCDDEEFF"}}`))
 					return
@@ -120,7 +124,7 @@ func TestCallRetriesAfterLongErrorReply(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			c := shelly.NewClient(hostOf(srv.URL),
-				shelly.WithObjectName("unit"), shelly.WithPassword(strings.Repeat("x", 8)), shelly.WithRetryDelay(time.Millisecond))
+				shelly.WithIdentity("unit", "dev1"), shelly.WithPassword(strings.Repeat("x", 8)), shelly.WithRetryDelay(time.Millisecond))
 			if err := c.Call(ctx, "Shelly.GetDeviceInfo", nil, nil); err != nil {
 				t.Fatalf("Call after a long %d: %v", status, err)
 			}

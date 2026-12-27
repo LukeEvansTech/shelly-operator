@@ -58,6 +58,10 @@ func applyDevice(ctx context.Context, c client.Client, namespace string, now tim
 	dev.Status.App = f.Info.App
 	dev.Status.Gen = int32(f.Info.Gen)
 	dev.Status.Firmware = f.Info.Firmware
+	// Preserve both the first positive report and pre-upgrade enrollment.
+	if dev.Status.AuthEnabled || f.Info.AuthEnabled {
+		shellyv1alpha1.RememberAuth(&dev)
+	}
 	dev.Status.AuthEnabled = f.Info.AuthEnabled
 	dev.Status.DeviceName = f.Info.Name
 	dev.Status.Online = true

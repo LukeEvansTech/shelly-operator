@@ -30,11 +30,16 @@ func (c *Client) setChallenge(header string) error {
 		}
 		f[m[1]] = v
 	}
-	if f["realm"] == "" || f["nonce"] == "" {
+	if c.deviceID == "" || f["realm"] != c.deviceID {
+		c.ForgetChallenge()
+		return c.identityChanged()
+	}
+	if f["nonce"] == "" {
 		return fmt.Errorf("shelly: %s: unsupported auth challenge %q", c.host, header)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.RequireAuth()
 	c.auth = &digestState{realm: f["realm"], nonce: f["nonce"]}
 	return nil
 }

@@ -12,14 +12,14 @@ import (
 // reconcileTimeout is the deadline for one whole reconcile of a device. It
 // has to be longer than the longest normal run:
 //
-//   - One HTTP request takes at most 10s (the client timeout). One RPC call
-//     takes at most 70s: three attempts (two retries after a 429) of two
-//     requests each (a digest challenge), and two waits of 5s.
+//   - One HTTP request takes at most 10s. A call may also include device
+//     probes, digest negotiation, rate-limit retries and, before credential
+//     changes, a separate config read. The whole-run deadline covers them.
 //   - The largest run writes every section and auth, replaces all 20 schedule
 //     jobs a device can hold, and reads everything again: about 65 calls.
 //
-// A healthy device answers in well under a second. At 2s for each call, plus
-// two calls that use all their retries, such a run takes about 4m30s.
+// A healthy device answers in well under a second. The deadline also
+// covers waits between retries when the device is busy.
 //
 // The first timeout follows the normal retry path. Subsequent consecutive
 // timeouts leave two full intervals before another attempt.

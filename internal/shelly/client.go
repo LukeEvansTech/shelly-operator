@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,7 +33,12 @@ type Client struct {
 	hc       *http.Client
 	password string
 	name     string
+	deviceID string
 	bound    bool
+
+	requireAuth atomic.Bool
+	invalid     atomic.Bool
+	changed     atomic.Bool
 
 	retryDelay time.Duration // wait before retrying a 429
 
@@ -43,17 +49,17 @@ type Client struct {
 // Option configures a Client.
 type Option func(*Client)
 
-// WithObjectName binds a client to the expected device object.
-func WithObjectName(name string) Option {
-	return func(c *Client) { c.name, c.bound = name, true }
+// WithIdentity binds a client to the expected object and full device ID.
+func WithIdentity(name, deviceID string) Option {
+	return func(c *Client) { c.name, c.deviceID, c.bound = name, deviceID, true }
 }
 
 // NewDeviceClient builds the controller and dashboard client.
-func NewDeviceClient(addr, name, password string, hc *http.Client) *Client {
-	return NewClient(addr, WithObjectName(name), WithPassword(password), WithHTTPClient(hc))
+func NewDeviceClient(addr, name, deviceID, password string, hc *http.Client) *Client {
+	return NewClient(addr, WithIdentity(name, deviceID), WithPassword(password), WithHTTPClient(hc))
 }
 
-// WithPassword enables digest auth and requires WithObjectName.
+// WithPassword enables digest auth and requires WithIdentity.
 func WithPassword(pw string) Option { return func(c *Client) { c.password = pw } }
 
 // WithHTTPClient overrides the default client (e.g. to set a shorter
@@ -129,14 +135,15 @@ type rpcResponse struct {
 
 // Call invokes an RPC method and unmarshals its result (result may be nil).
 func (c *Client) Call(ctx context.Context, method string, params, result any) error {
-	if (c.bound || c.password != "") && c.name == "" {
+	if (c.bound || c.password != "") && (c.name == "" || c.deviceID == "") {
 		return &AuthError{Host: c.host}
 	}
 	payload, err := json.Marshal(rpcRequest{ID: 1, Method: method, Params: params})
 	if err != nil {
 		return err
 	}
-	resp, err := c.postRetrying(ctx, payload)
+	secretWrite := method == "Shelly.SetAuth" || method == "Wifi.SetConfig"
+	resp, err := c.postRetrying(ctx, payload, secretWrite)
 	if err != nil {
 		if authErr, ok := errors.AsType[*AuthError](err); ok {
 			return authErr
@@ -145,6 +152,7 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusUnauthorized {
+		c.ForgetChallenge()
 		return &AuthError{Host: c.host}
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -153,6 +161,7 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 	}
 	var rr rpcResponse
 	if err := decodeReply(resp.Body, maxRPCReplyBytes, &rr); err != nil {
+		c.invalid.Store(true)
 		return fmt.Errorf("shelly: %s %s: decode: %w", method, c.host, err)
 	}
 	if rr.Error != nil {
@@ -168,13 +177,13 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) er
 
 // postRetrying is post with a short wait-and-retry on HTTP 429. Anything
 // else, including the final 429, is returned to Call as-is.
-func (c *Client) postRetrying(ctx context.Context, payload []byte) (*http.Response, error) {
+func (c *Client) postRetrying(ctx context.Context, payload []byte, secretWrite bool) (*http.Response, error) {
 	delay := c.retryDelay
 	if delay <= 0 {
 		delay = defaultRetryDelay
 	}
 	for attempt := 0; ; attempt++ {
-		resp, err := c.post(ctx, payload)
+		resp, err := c.post(ctx, payload, secretWrite)
 		if err != nil || resp.StatusCode != http.StatusTooManyRequests || attempt >= tooManyRequestsRetries {
 			return resp, err
 		}
@@ -190,8 +199,8 @@ func (c *Client) postRetrying(ctx context.Context, payload []byte) (*http.Respon
 
 // post sends the payload, answering one digest challenge if the device
 // returns 401 and we have a password (see digest.go).
-func (c *Client) post(ctx context.Context, payload []byte) (*http.Response, error) {
-	resp, err := c.send(ctx, payload, c.authHeader())
+func (c *Client) post(ctx context.Context, payload []byte, secretWrite bool) (*http.Response, error) {
+	resp, err := c.send(ctx, payload, secretWrite)
 	if err != nil {
 		return nil, err
 	}
@@ -204,17 +213,33 @@ func (c *Client) post(ctx context.Context, payload []byte) (*http.Response, erro
 	if err := c.setChallenge(challenge); err != nil {
 		return nil, err
 	}
-	return c.send(ctx, payload, c.authHeader())
+	return c.send(ctx, payload, secretWrite)
 }
 
-func (c *Client) send(ctx context.Context, payload []byte, authHeader string) (*http.Response, error) {
+func (c *Client) send(ctx context.Context, payload []byte, secretWrite bool) (*http.Response, error) {
+	if c.bound || secretWrite {
+		if err := c.beforeSend(ctx, secretWrite); err != nil {
+			return nil, err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+c.host+"/rpc", bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	authHeader := c.authHeader()
 	if authHeader != "" {
 		req.Header.Set("Authorization", authHeader)
 	}
-	return c.hc.Do(req)
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		c.invalid.Store(true)
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusOK && authHeader == "" && c.requireAuth.Load() {
+		_ = resp.Body.Close()
+		c.invalid.Store(true)
+		return nil, &AuthError{Host: c.host}
+	}
+	return resp, nil
 }

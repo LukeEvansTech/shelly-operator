@@ -3,6 +3,7 @@ package shelly_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
@@ -16,7 +17,7 @@ func TestSetAuthLifecycle(t *testing.T) {
 	defer srv.Close()
 	host := hostOf(srv.URL)
 
-	if err := shelly.NewClient(host, shelly.WithObjectName("unit")).SetAuth(ctx, "dev1", "pw1"); err != nil {
+	if err := shelly.NewClient(host, shelly.WithIdentity(strings.ToLower(d.MAC), d.ID)).SetAuth(ctx, "dev1", "pw1"); err != nil {
 		t.Fatal(err)
 	}
 	if !d.AuthEnabled() {
@@ -28,7 +29,7 @@ func TestSetAuthLifecycle(t *testing.T) {
 	if _, ok := errors.AsType[*shelly.AuthError](err); !ok {
 		t.Fatalf("expected AuthError, got %v", err)
 	}
-	authed := shelly.NewClient(host, shelly.WithObjectName("unit"), shelly.WithPassword("pw1"))
+	authed := shelly.NewClient(host, shelly.WithIdentity(strings.ToLower(d.MAC), d.ID), shelly.WithPassword("pw1"))
 	if err := authed.Call(ctx, "Shelly.GetDeviceInfo", nil, nil); err != nil {
 		t.Fatal(err)
 	}

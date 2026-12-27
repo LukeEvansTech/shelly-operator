@@ -43,15 +43,16 @@ func newReconciler() (*ShellyDeviceReconciler, *record.FakeRecorder) {
 }
 
 // createDevice creates an approved ShellyDevice with discovery-like
-// labels/status. Its id is the object name.
+// labels/status. Use the configured fixture ID.
 func createDevice(t *testing.T, ns, mac, addr string, online, paused bool, profileRef string) *shellyv1alpha1.ShellyDevice {
 	t.Helper()
 	ctx := context.Background()
-	id := shellyv1alpha1.DeviceObjectName(mac)
+	name := shellyv1alpha1.DeviceObjectName(mac)
+	id := shellytest.FixtureID(addr, name)
 	dev := &shellyv1alpha1.ShellyDevice{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: ns,
-			Name:      id,
+			Name:      name,
 			Labels:    shellyv1alpha1.DeviceLabels("SNPL-00112UK", "PlusPlugUK", 2),
 		},
 		Spec: shellyv1alpha1.ShellyDeviceSpec{
@@ -678,6 +679,25 @@ func TestEnforceAuthDisable(t *testing.T) {
 	cond := meta.FindStatusCondition(got.Status.Conditions, shellyv1alpha1.ConditionInSync)
 	if cond == nil || cond.Status != metav1.ConditionTrue {
 		t.Fatalf("condition = %+v, want True after auth disable", cond)
+	}
+	if shellyv1alpha1.AuthRequired(&got.Status) {
+		t.Fatal("successful disable did not clear persisted enrollment")
+	}
+	restarted, _ := newReconciler()
+	for _, next := range []*ShellyDeviceReconciler{r, restarted} {
+		got = reconcile(t, next, ns, dev.Name)
+		if inSyncReason(got) != shellyv1alpha1.ReasonInSync || shellyv1alpha1.AuthRequired(&got.Status) {
+			t.Fatal("disable did not survive the next cycle")
+		}
+	}
+	changes := 0
+	for _, call := range fake.RecordedCalls() {
+		if call.Method == "Shelly.SetAuth" {
+			changes++
+		}
+	}
+	if changes != 1 {
+		t.Errorf("SetAuth attempts = %d, want 1", changes)
 	}
 }
 

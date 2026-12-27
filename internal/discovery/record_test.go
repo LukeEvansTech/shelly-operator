@@ -525,3 +525,33 @@ func TestDisplacedByUnrecordedAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestPerSweepLimitStillDisplaces(t *testing.T) {
+	s := newTestSweeper(t)
+	s.newPerSweep = 1
+	now := time.Now()
+	mustRecord(t, s, now, answer(addrB, "previous"))
+	found := []Found{answer(addrB, "new"), answer(addrA, "first")}
+	if err := s.record(t.Context(), now.Add(time.Minute), found); err == nil {
+		t.Fatal("expected the per-sweep creation limit")
+	}
+	if statusOf(t, s, "previous").Online || !slices.Equal(deviceNames(t, s), []string{"first", "previous"}) {
+		t.Fatal("expected old occupant offline and new object deferred")
+	}
+}
+
+func TestDiscoveryRemembersAuth(t *testing.T) {
+	s := newTestSweeper(t)
+	name := strings.Repeat("d", 12)
+	f := answer(addrA, name)
+	f.Info.AuthEnabled = true
+	mustRecord(t, s, time.Now(), f)
+	f.Info.AuthEnabled = false
+	for range 2 {
+		mustRecord(t, s, time.Now(), f)
+		st := statusOf(t, s, name)
+		if st.AuthEnabled || !shellyv1alpha1.AuthRequired(&st) {
+			t.Fatal("the latest observation must not erase enrollment")
+		}
+	}
+}

@@ -3,6 +3,8 @@ package v1alpha1
 import (
 	"strconv"
 	"strings"
+
+	"github.com/LukeEvansTech/shelly-operator/internal/identity"
 )
 
 // Label keys set by discovery; ShellyProfile selectors match against these.
@@ -40,8 +42,7 @@ const LabelRegistryPrefix = "registry.shelly.thirdimpact.io/"
 // The caller must ensure mac is non-empty (an empty MAC would yield an
 // invalid object name); discovery skips devices that report no MAC.
 func DeviceObjectName(mac string) string {
-	mac = strings.NewReplacer(":", "", "-", "").Replace(mac)
-	return strings.ToLower(mac)
+	return identity.DeviceObjectName(mac)
 }
 
 // sanitizeLabelValue makes a firmware-supplied string safe as a Kubernetes

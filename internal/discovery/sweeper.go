@@ -212,7 +212,7 @@ func (s *Sweeper) record(ctx context.Context, now time.Time, found []Found) erro
 		client.Reader
 		client.StatusClient
 	}{s.Reader, s.Client}
-	if err := markDisplaced(ctx, live, known.Items, updated); err != nil {
+	if err := markDisplaced(ctx, live, known.Items, updated, found...); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
@@ -267,18 +267,22 @@ type deviceStatusClient interface {
 }
 
 // markDisplaced flips Online=false on the known devices whose address now
-// belongs to a device in updated (object name -> address), as markStale does
-// for devices that were not seen for long. LastSeen is preserved. A device
+// answers as another device. Include all observations, even when no object
+// was saved for the new occupant. LastSeen is preserved. A device
 // that was itself updated in this sweep has a fresh address, so it is left
 // alone. known was listed before the upserts, so each device about to be
 // written is read again and left alone if it moved, went offline or was
 // deleted since. On a conflict, check the current object once more.
 func markDisplaced(
 	ctx context.Context, c deviceStatusClient, known []shellyv1alpha1.ShellyDevice, updated map[string]string,
+	observed ...Found,
 ) error {
-	taken := make(map[string]struct{}, len(updated))
-	for _, address := range updated {
-		taken[address] = struct{}{}
+	taken := make(map[string]string, len(observed))
+	for name, address := range updated {
+		taken[address] = name
+	}
+	for _, f := range observed {
+		taken[f.Host] = shellyv1alpha1.DeviceObjectName(f.Info.MAC)
 	}
 	var errs []error
 	for i := range known {
@@ -286,7 +290,7 @@ func markDisplaced(
 		if _, ok := updated[listed.Name]; ok || !listed.Status.Online {
 			continue
 		}
-		if _, ok := taken[listed.Status.Address]; !ok {
+		if occupant, ok := taken[listed.Status.Address]; !ok || occupant == listed.Name {
 			continue
 		}
 		if err := markOwnerOffline(ctx, c, listed); err != nil {

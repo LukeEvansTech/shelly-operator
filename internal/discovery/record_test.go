@@ -497,3 +497,32 @@ func TestInitProbesEachAddressOnce(t *testing.T) {
 		t.Errorf("targets = %v, want %v", s.targets, want)
 	}
 }
+
+func TestDisplacedByUnrecordedAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		found []Found
+	}{
+		{"at capacity", []Found{answer(addrA, "new")}},
+		{"ambiguous", []Found{answer(addrA, "new"), answer(addrB, "new")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestSweeper(t)
+			now := time.Now()
+			mustRecord(t, s, now, answer(addrA, "previous"))
+			if len(tc.found) == 1 {
+				s.total = 1
+			}
+			if err := s.record(context.Background(), now.Add(time.Minute), tc.found); err == nil {
+				t.Fatal("expected the replacement to be skipped")
+			}
+			st := statusOf(t, s, "previous")
+			if st.Online || st.LastSeen == nil || st.LastSeen.Unix() != now.Unix() {
+				t.Errorf("expected offline with original lastSeen, got %+v", st)
+			}
+			if got := deviceNames(t, s); !slices.Equal(got, []string{"previous"}) {
+				t.Errorf("unexpected devices: %v", got)
+			}
+		})
+	}
+}

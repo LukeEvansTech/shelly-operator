@@ -38,6 +38,7 @@ const maxDevices = 1024
 // the source of truth is the network, so there is nothing to watch.
 type Sweeper struct {
 	Client    client.Client
+	Reader    client.Reader // direct API reader for current device state
 	Namespace string
 
 	CIDRs      []string // IPv4 CIDRs to sweep
@@ -83,6 +84,9 @@ func (s *Sweeper) Start(ctx context.Context) error {
 }
 
 func (s *Sweeper) init() error {
+	if s.Reader == nil {
+		s.Reader = s.Client
+	}
 	if s.Interval <= 0 {
 		s.Interval = 5 * time.Minute
 	}
@@ -204,7 +208,11 @@ func (s *Sweeper) record(ctx context.Context, now time.Time, found []Found) erro
 		errs = append(errs, fmt.Errorf(
 			"discovery: limit of %d new devices per sweep reached: %d left for the next sweep", s.newPerSweep, overSweep))
 	}
-	if err := markDisplaced(ctx, s.Client, known.Items, updated); err != nil {
+	live := struct {
+		client.Reader
+		client.StatusClient
+	}{s.Reader, s.Client}
+	if err := markDisplaced(ctx, live, known.Items, updated); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
@@ -253,17 +261,20 @@ func settle(name, recorded string, claims []Found) (*Found, error) {
 		"discovery: several hosts report the MAC of %s (%s), none at the recorded address %q: not updated", name, reported, recorded)
 }
 
+type deviceStatusClient interface {
+	client.Reader
+	client.StatusClient
+}
+
 // markDisplaced flips Online=false on the known devices whose address now
 // belongs to a device in updated (object name -> address), as markStale does
 // for devices that were not seen for long. LastSeen is preserved. A device
 // that was itself updated in this sweep has a fresh address, so it is left
 // alone. known was listed before the upserts, so each device about to be
 // written is read again and left alone if it moved, went offline or was
-// deleted since. A resourceVersion conflict means it changed after that read;
-// it is skipped, and stays online until a later sweep updates it or marks it
-// offline.
+// deleted since. On a conflict, check the current object once more.
 func markDisplaced(
-	ctx context.Context, c client.Client, known []shellyv1alpha1.ShellyDevice, updated map[string]string,
+	ctx context.Context, c deviceStatusClient, known []shellyv1alpha1.ShellyDevice, updated map[string]string,
 ) error {
 	taken := make(map[string]struct{}, len(updated))
 	for _, address := range updated {
@@ -278,23 +289,26 @@ func markDisplaced(
 		if _, ok := taken[listed.Status.Address]; !ok {
 			continue
 		}
-		var dev shellyv1alpha1.ShellyDevice
-		if err := c.Get(ctx, client.ObjectKeyFromObject(listed), &dev); err != nil {
-			if !apierrors.IsNotFound(err) {
-				errs = append(errs, fmt.Errorf("discovery: get %s: %w", listed.Name, err))
-			}
-			continue
-		}
-		if !dev.Status.Online || dev.Status.Address != listed.Status.Address {
-			continue
-		}
-		dev.Status.Online = false
-		if err := c.Status().Update(ctx, &dev); err != nil {
-			if apierrors.IsConflict(err) {
-				continue
-			}
-			errs = append(errs, fmt.Errorf("discovery: mark %s offline: %w", dev.Name, err))
+		if err := markOwnerOffline(ctx, c, listed); err != nil {
+			errs = append(errs, fmt.Errorf("discovery: mark %s offline: %w", listed.Name, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func markOwnerOffline(ctx context.Context, c deviceStatusClient, listed *shellyv1alpha1.ShellyDevice) error {
+	for attempt := 0; ; attempt++ {
+		var dev shellyv1alpha1.ShellyDevice
+		if err := c.Get(ctx, client.ObjectKeyFromObject(listed), &dev); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if dev.UID != listed.UID || !dev.Status.Online || dev.Status.Address != listed.Status.Address {
+			return nil
+		}
+		dev.Status.Online = false
+		err := c.Status().Update(ctx, &dev)
+		if attempt > 0 || !apierrors.IsConflict(err) {
+			return client.IgnoreNotFound(err)
+		}
+	}
 }

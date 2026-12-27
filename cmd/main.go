@@ -310,6 +310,7 @@ func main() {
 		}
 		if err := mgr.Add(&discovery.Sweeper{
 			Client:    mgr.GetClient(),
+			Reader:    mgr.GetAPIReader(),
 			Namespace: deviceNamespace,
 			CIDRs:     sweepCIDRs,
 			Interval:  discoveryInterval,

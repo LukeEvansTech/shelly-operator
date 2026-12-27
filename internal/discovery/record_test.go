@@ -272,7 +272,7 @@ func (c *racingClient) Get(
 	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
 		return err
 	}
-	if c.change == nil {
+	if c.change == nil || c.gets > 1 {
 		return nil
 	}
 	return changeStatus(ctx, c.Client, key, c.change)
@@ -303,7 +303,7 @@ func TestMarkDisplacedAfterConcurrentChange(t *testing.T) {
 			afterList:   func(st *shellyv1alpha1.ShellyDeviceStatus) { st.Online = false },
 			wantAddress: addrA,
 		},
-		{name: "conflict on the write", afterRead: setFirmware, wantAddress: addrA, wantOnline: true},
+		{name: "conflict on the write", afterRead: setFirmware, wantAddress: addrA},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -330,8 +330,12 @@ func TestMarkDisplacedAfterConcurrentChange(t *testing.T) {
 			if err := markDisplaced(ctx, racing, known.Items, map[string]string{"aabbccddee57": addrA}); err != nil {
 				t.Fatal(err)
 			}
-			if racing.gets != 1 {
-				t.Errorf("reads = %d, want 1", racing.gets)
+			wantReads := 1
+			if c.afterRead != nil {
+				wantReads++
+			}
+			if racing.gets != wantReads {
+				t.Errorf("reads = %d, want %d", racing.gets, wantReads)
 			}
 			var after shellyv1alpha1.ShellyDevice
 			if err := s.Client.Get(ctx, key, &after); err != nil {
@@ -366,6 +370,67 @@ func TestMarkDisplacedDeletedDevice(t *testing.T) {
 	}
 	if err := markDisplaced(ctx, s.Client, known.Items, map[string]string{"aabbccddee59": addrA}); err != nil {
 		t.Errorf("err = %v, want none", err)
+	}
+}
+
+// swapClient keeps the initial object in the cache while a concurrent
+// status update changes the version stored by the API server.
+type swapClient struct {
+	client.Client
+	initial shellyv1alpha1.ShellyDevice
+}
+
+func (c *swapClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key == client.ObjectKeyFromObject(&c.initial) {
+		c.initial.DeepCopyInto(obj.(*shellyv1alpha1.ShellyDevice))
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func (c *swapClient) Status() client.SubResourceWriter {
+	return swapWriter{SubResourceWriter: c.Client.Status(), source: c}
+}
+
+type swapWriter struct {
+	client.SubResourceWriter
+	source *swapClient
+}
+
+func (w swapWriter) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+	if dev, ok := obj.(*shellyv1alpha1.ShellyDevice); ok && dev.Name == w.source.initial.Name && dev.Status.Address == addrB {
+		if err := changeStatus(ctx, w.source.Client, client.ObjectKeyFromObject(dev), func(st *shellyv1alpha1.ShellyDeviceStatus) {
+			st.AvailableFirmware = "next"
+		}); err != nil {
+			return err
+		}
+	}
+	return w.SubResourceWriter.Update(ctx, obj, opts...)
+}
+
+func TestRecordSwapWithOneStatusConflict(t *testing.T) {
+	ctx := context.Background()
+	s := newTestSweeper(t)
+	now := time.Now()
+	first := strings.ToLower(t.Name())
+	second := first + "b"
+	mustRecord(t, s, now, answer(addrA, first), answer(addrB, second))
+	cached := &swapClient{Client: s.Client}
+	key := client.ObjectKey{Namespace: s.Namespace, Name: first}
+	if err := s.Client.Get(ctx, key, &cached.initial); err != nil {
+		t.Fatal(err)
+	}
+	s.Client = cached
+	err := s.record(ctx, now.Add(time.Minute), []Found{answer(addrB, first), answer(addrA, second)})
+	s.Client = cached.Client
+	if err == nil {
+		t.Error("expected the move conflict to be reported")
+	}
+	if st := statusOf(t, s, first); st.Online || st.Address != addrA || st.AvailableFirmware != "next" {
+		t.Errorf("expected the previous occupant offline with concurrent change preserved, got %+v", st)
+	}
+	if st := statusOf(t, s, second); !st.Online || st.Address != addrA {
+		t.Errorf("expected the completed move to stay online, got %+v", st)
 	}
 }
 

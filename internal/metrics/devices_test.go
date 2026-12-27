@@ -597,3 +597,66 @@ shelly_device_firmware_update_refused{appliance="",mac="AABBCC001302",name="fine
 		t.Errorf("shelly_device_firmware_update_refused mismatch:\n%v", err)
 	}
 }
+
+// One read provides both the existing labels and the expected device set.
+func TestRegisteredDeviceCoverage(t *testing.T) {
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "registry", Namespace: testNamespace},
+		Data: map[string]string{
+			"absent":  `{"name":"Lamp"}`,
+			"offline": `{}`,
+			"off":     `{}`,
+			"on":      `{}`,
+		},
+	}
+	store := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(cm).Build()
+	reader := &countingReader{Reader: store}
+	devices := fake.NewClientBuilder().WithScheme(newScheme()).Build()
+	col := metrics.NewDeviceCollector(devices, reader, testNamespace, cm.Name)
+	const ready = `# HELP shelly_registered_device_ready 1 if the registered device is present, online and reports auth enabled, 0 otherwise
+# TYPE shelly_registered_device_ready gauge
+shelly_registered_device_ready{appliance="",mac="absent",name="Lamp",room=""} 0
+shelly_registered_device_ready{appliance="",mac="offline",name="offline",room=""} 0
+shelly_registered_device_ready{appliance="",mac="off",name="off",room=""} 0
+`
+	const last = `shelly_registered_device_ready{appliance="",mac="on",name="on",room=""} `
+	const auth = `# HELP shelly_registered_device_auth_enabled 1 if the online registered device reports auth enabled, 0 otherwise
+# TYPE shelly_registered_device_auth_enabled gauge
+shelly_registered_device_auth_enabled{appliance="",mac="off",name="off",room=""} 0
+shelly_registered_device_auth_enabled{appliance="",mac="on",name="on",room=""} 1
+`
+	const read = `# HELP shelly_registry_read_success 1 if the configured registry was read successfully this scrape, 0 if using fallback data
+# TYPE shelly_registry_read_success gauge
+shelly_registry_read_success `
+	check := func(want, fresh string) {
+		t.Helper()
+		before := reader.gets
+		err := testutil.CollectAndCompare(col, strings.NewReader(want+read+fresh+"\n"),
+			"shelly_registered_device_ready", "shelly_registered_device_auth_enabled", "shelly_registry_read_success")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reader.gets != before+1 {
+			t.Fatal("expected exactly one registry read per scrape")
+		}
+	}
+	reader.err = errors.New("temporarily unavailable")
+	check("", "0")
+	reader.err = nil
+	check(ready+last+"0\n", "1")
+	for _, key := range []string{"on", "off", "offline", "other"} {
+		dev := makeDevice(key, "absent", "", key != "offline", "", "")
+		dev.Status.AuthEnabled = key != "off"
+		if err := devices.Create(context.Background(), dev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(ready+last+"1\n"+auth, "1")
+	reader.err = errors.New("temporarily unavailable")
+	check(ready+last+"1\n"+auth, "0")
+	reader.err = nil
+	if err := store.Delete(context.Background(), cm); err != nil {
+		t.Fatal(err)
+	}
+	check("", "1")
+}

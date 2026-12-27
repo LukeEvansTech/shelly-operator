@@ -214,7 +214,12 @@ dashboard:
 Once it is set, loopback and the names of the chart's Service are always
 allowed, and a request for any other host name gets a 403. `networkPolicy`
 is off by default, needs a network plugin that enforces NetworkPolicy, and
-admits only the peers in `from` to the dashboard port.
+allows `dashboard.networkPolicy.from` on the dashboard port. To allow
+scrapes when metrics are enabled, set `dashboard.networkPolicy.metricsFrom`
+to the monitoring peers or use a separate policy. Empty lists grant no
+access through this policy. Ingress grants from all policies selecting the
+pod add together. Check existing policies for the dashboard and any
+external health probes before enabling this one.
 
 ## Install (Helm)
 

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -31,6 +32,9 @@ var tmplFS embed.FS
 
 var fleetTmpl = template.Must(template.ParseFS(tmplFS, "templates/layout.html", "templates/fleet.html"))
 
+// Match the controller worker count for simultaneous live reads per replica.
+const maxLiveReads = 4
+
 // Server is the dashboard. It implements manager.Runnable and runs on
 // every replica (read-only; no leader election needed).
 type Server struct {
@@ -44,6 +48,20 @@ type Server struct {
 	// AllowedHosts are the host names the dashboard answers to, next to
 	// loopback. Empty turns the check off.
 	AllowedHosts []string
+
+	liveOnce sync.Once
+	live     chan struct{}
+}
+
+// tryLiveRead returns a release function, or nil when all slots are busy.
+func (s *Server) tryLiveRead() func() {
+	s.liveOnce.Do(func() { s.live = make(chan struct{}, maxLiveReads) })
+	select {
+	case s.live <- struct{}{}:
+		return sync.OnceFunc(func() { <-s.live })
+	default:
+		return nil
+	}
 }
 
 // NeedLeaderElection: the dashboard serves reads on every replica.
@@ -101,7 +119,7 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 	rows := make([]fleetRow, 0, len(devs.Items))
 	for i := range devs.Items {
 		d := &devs.Items[i]
-		sync, class := syncState(d)
+		state, class := syncState(d)
 		name := d.Spec.DisplayName
 		if name == "" {
 			name = d.Status.DeviceName
@@ -111,7 +129,7 @@ func (s *Server) handleFleet(w http.ResponseWriter, r *http.Request) {
 			Room:   d.Labels[shellyv1alpha1.LabelRoom],
 			Type:   d.Labels[shellyv1alpha1.LabelAppliance],
 			Online: d.Status.Online, Profile: d.Status.MatchedProfile,
-			Sync: sync, SyncClass: class, Drift: strings.Join(d.Status.DriftedSections, ", "),
+			Sync: state, SyncClass: class, Drift: strings.Join(d.Status.DriftedSections, ", "),
 			Update: d.Status.AvailableFirmware,
 		})
 	}

@@ -15,7 +15,7 @@ func TestCallWithDigestAuth(t *testing.T) {
 	srv := shellytest.New(d)
 	defer srv.Close()
 
-	c := shelly.NewClient(hostOf(srv.URL), shelly.WithPassword("hunter2"))
+	c := shelly.NewClient(hostOf(srv.URL), shelly.WithObjectName("unit"), shelly.WithPassword("hunter2"))
 	for i := range 2 { // second call must reuse the cached challenge
 		var got shelly.DeviceInfo
 		if err := c.Call(context.Background(), "Shelly.GetDeviceInfo", nil, &got); err != nil {
@@ -34,7 +34,7 @@ func TestCallWrongPassword(t *testing.T) {
 	srv := shellytest.New(&shellytest.Device{ID: "dev1", Gen: 2, Password: "right"})
 	defer srv.Close()
 
-	c := shelly.NewClient(hostOf(srv.URL), shelly.WithPassword("wrong"))
+	c := shelly.NewClient(hostOf(srv.URL), shelly.WithObjectName("unit"), shelly.WithPassword("wrong"))
 	err := c.Call(context.Background(), "Shelly.GetDeviceInfo", nil, nil)
 	if _, ok := errors.AsType[*shelly.AuthError](err); !ok {
 		t.Fatalf("expected *AuthError, got %v", err)
@@ -46,7 +46,7 @@ func TestCallConcurrentDigestAuth(t *testing.T) {
 	srv := shellytest.New(d)
 	defer srv.Close()
 
-	c := shelly.NewClient(hostOf(srv.URL), shelly.WithPassword("hunter2"))
+	c := shelly.NewClient(hostOf(srv.URL), shelly.WithObjectName("unit"), shelly.WithPassword("hunter2"))
 	const n = 16
 	var wg sync.WaitGroup
 	errs := make([]error, n)

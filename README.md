@@ -49,10 +49,11 @@ kubectl patch shellydevice 3c8a1fec8e3c -n <namespace> --type merge \
   -p '{"spec":{"approval":{"deviceID":"shellyplusplugs-3c8a1fec8e3c","address":"10.32.8.38"}}}'
 ```
 
-An approval holds for that ID at that address. When either one changes, the
-device goes back to `PendingApproval` until you update `spec.approval`, so
-give devices a fixed address (a DHCP reservation). An entry in the name map
-or the registry is not an approval. To withdraw one, remove `spec.approval`.
+An approval stays in the spec until you change or remove it. It applies
+only while the ID and address match and applies again automatically when
+the approved pair returns. To withdraw it, remove `spec.approval`.
+Use a fixed address (a DHCP reservation) to avoid interruptions. An entry
+in the name map or the registry does not grant approval.
 
 Before it sends credentials or configuration, the operator asks the address
 for its MAC. If another device has taken the address, that device gets

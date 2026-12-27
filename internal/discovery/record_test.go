@@ -179,7 +179,7 @@ func (c deletingClient) Get(ctx context.Context, key client.ObjectKey, obj clien
 		return err
 	}
 	if key.Name == "previous" {
-		return c.Client.Delete(ctx, obj)
+		return c.Delete(ctx, obj)
 	}
 	return nil
 }

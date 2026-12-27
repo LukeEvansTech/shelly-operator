@@ -76,11 +76,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 		if pwErr != nil {
 			view.Message = appendMsg(view.Message, diagnostic("Password secret unavailable.", pwErr))
 		}
-		opts := []shelly.Option{shelly.WithHTTPClient(s.HTTP)}
-		if password != "" {
-			opts = append(opts, shelly.WithPassword(password))
-		}
-		c := shelly.NewClient(dev.Status.Address, opts...)
+		c := shelly.NewDeviceClient(dev.Status.Address, dev.Name, password, s.HTTP)
 		if actual, err := c.GetConfig(ctx); err == nil {
 			desired := drift.Render(profile.Spec.Config, name, actual)
 			findings, diffErr := drift.Diff(desired, actual)

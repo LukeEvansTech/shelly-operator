@@ -92,6 +92,7 @@ type ShellyDeviceReconciler struct {
 // deviceClientEntry is a cached RPC client plus the password it was built
 // with, so a rotated password rebuilds it.
 type deviceClientEntry struct {
+	name     string
 	password string
 	client   *shelly.Client
 }
@@ -164,7 +165,7 @@ func (r *ShellyDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 			err.Error(), nil, profile.Name)
 	}
 
-	c := r.deviceClient(dev.Status.Address, password)
+	c := r.deviceClient(dev.Status.Address, dev.Name, password)
 	actual, err := c.GetConfig(ctx)
 	if err != nil {
 		reason := shellyv1alpha1.ReasonConfigFetchFailed
@@ -368,7 +369,7 @@ func (r *ShellyDeviceReconciler) enforceAndRecheck(
 			}
 		}
 	}
-	c = r.deviceClient(dev.Status.Address, password)
+	c = r.deviceClient(dev.Status.Address, dev.Name, password)
 	actual, err := c.GetConfig(ctx)
 	if err != nil {
 		return nil, res.applied, authNow, &recheckError{err: fmt.Errorf("re-checking after enforcement: %w", err)}
@@ -475,17 +476,16 @@ func (r *ShellyDeviceReconciler) rpcHTTPClient() *http.Client {
 // A rotated password rebuilds the entry. A stale entry left behind by an
 // address change is harmless: the device answering at that address issues a
 // 401 and the client re-challenges.
-func (r *ShellyDeviceReconciler) deviceClient(addr, password string) *shelly.Client {
+func (r *ShellyDeviceReconciler) deviceClient(addr, name, password string) *shelly.Client {
 	r.clientMu.Lock()
 	defer r.clientMu.Unlock()
-	if e, ok := r.clients[addr]; ok && e.password == password {
+	if e, ok := r.clients[addr]; ok && e.name == name && e.password == password {
 		return e.client
 	}
-	opts := []shelly.Option{shelly.WithHTTPClient(r.HTTP)}
-	if password != "" {
-		opts = append(opts, shelly.WithPassword(password))
+	e := &deviceClientEntry{
+		name: name, password: password,
+		client: shelly.NewDeviceClient(addr, name, password, r.HTTP),
 	}
-	e := &deviceClientEntry{password: password, client: shelly.NewClient(addr, opts...)}
 	if r.clients == nil {
 		r.clients = map[string]*deviceClientEntry{}
 	}

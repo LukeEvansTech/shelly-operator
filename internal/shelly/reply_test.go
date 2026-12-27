@@ -120,7 +120,7 @@ func TestCallRetriesAfterLongErrorReply(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			c := shelly.NewClient(hostOf(srv.URL),
-				shelly.WithPassword(strings.Repeat("x", 8)), shelly.WithRetryDelay(time.Millisecond))
+				shelly.WithObjectName("unit"), shelly.WithPassword(strings.Repeat("x", 8)), shelly.WithRetryDelay(time.Millisecond))
 			if err := c.Call(ctx, "Shelly.GetDeviceInfo", nil, nil); err != nil {
 				t.Fatalf("Call after a long %d: %v", status, err)
 			}

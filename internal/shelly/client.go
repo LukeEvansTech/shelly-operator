@@ -31,6 +31,8 @@ type Client struct {
 	host     string
 	hc       *http.Client
 	password string
+	name     string
+	bound    bool
 
 	retryDelay time.Duration // wait before retrying a 429
 
@@ -41,7 +43,17 @@ type Client struct {
 // Option configures a Client.
 type Option func(*Client)
 
-// WithPassword enables digest auth with the device admin password.
+// WithObjectName binds a client to the expected device object.
+func WithObjectName(name string) Option {
+	return func(c *Client) { c.name, c.bound = name, true }
+}
+
+// NewDeviceClient builds the controller and dashboard client.
+func NewDeviceClient(addr, name, password string, hc *http.Client) *Client {
+	return NewClient(addr, WithObjectName(name), WithPassword(password), WithHTTPClient(hc))
+}
+
+// WithPassword enables digest auth and requires WithObjectName.
 func WithPassword(pw string) Option { return func(c *Client) { c.password = pw } }
 
 // WithHTTPClient overrides the default client (e.g. to set a shorter
@@ -117,6 +129,9 @@ type rpcResponse struct {
 
 // Call invokes an RPC method and unmarshals its result (result may be nil).
 func (c *Client) Call(ctx context.Context, method string, params, result any) error {
+	if (c.bound || c.password != "") && c.name == "" {
+		return &AuthError{Host: c.host}
+	}
 	payload, err := json.Marshal(rpcRequest{ID: 1, Method: method, Params: params})
 	if err != nil {
 		return err

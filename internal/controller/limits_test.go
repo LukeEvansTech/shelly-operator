@@ -14,6 +14,9 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
@@ -112,5 +115,46 @@ func TestApplyFirmwareStopsAtDeadline(t *testing.T) {
 	}
 	if n := deletes.Load(); n != 1 {
 		t.Errorf("Schedule.Delete requests = %d, want 1", n)
+	}
+}
+
+type deadlineTransport struct {
+	http.RoundTripper
+	deadline time.Time
+}
+
+func (d *deadlineTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost && req.URL.Path == "/rpc" {
+		d.deadline, _ = req.Context().Deadline()
+		_ = req.Body.Close()
+		return nil, errors.New("stop after observing RPC context")
+	}
+	return d.RoundTripper.RoundTrip(req)
+}
+
+func TestDeviceControllerDeadlineReachesRPC(t *testing.T) {
+	ns := newNamespace(t)
+	srv := shellytest.New(&shellytest.Device{ID: "fixture", MAC: "fixture", Gen: 2})
+	defer srv.Close()
+	dev := createDevice(t, ns, "fixture", hostOf(srv.URL), true, false, "")
+	createProfile(t, ns, shellyv1alpha1.ProfileConfig{})
+	r, _ := newReconciler()
+	transport := &deadlineTransport{RoundTripper: srv.Client().Transport}
+	r.HTTP = &http.Client{Transport: transport} // no independent HTTP timeout
+	opts := deviceControllerOptions()
+	opts.Reconciler = r
+	opts.SkipNameValidation = new(true)
+	controller, err := ctrlcontroller.NewUnmanaged("device-deadline", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = controller.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(dev)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reconcileTimeout <= 0 || transport.deadline.Before(start.Add(reconcileTimeout)) ||
+		transport.deadline.After(time.Now().Add(reconcileTimeout)) {
+		t.Errorf("request deadline = %v, want controller timeout of %v", transport.deadline, reconcileTimeout)
 	}
 }

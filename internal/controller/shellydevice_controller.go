@@ -881,7 +881,11 @@ func (r *ShellyDeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&shellyv1alpha1.ShellyDevice{}, builder.WithPredicates(devChanged)).
 		Watches(&shellyv1alpha1.ShellyProfile{}, handler.EnqueueRequestsFromMapFunc(mapAll)).
-		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: 4, ReconciliationTimeout: reconcileTimeout}).
+		WithOptions(deviceControllerOptions()).
 		Named("shellydevice").
 		Complete(r)
+}
+
+func deviceControllerOptions() ctrlcontroller.Options {
+	return ctrlcontroller.Options{MaxConcurrentReconciles: 4, ReconciliationTimeout: reconcileTimeout}
 }

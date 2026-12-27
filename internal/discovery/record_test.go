@@ -172,6 +172,78 @@ func TestRecordNewDeviceNeedsOneHost(t *testing.T) {
 	})
 }
 
+type deletingClient struct{ client.Client }
+
+func (c deletingClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := c.Client.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if key.Name == "previous" {
+		return c.Client.Delete(ctx, obj)
+	}
+	return nil
+}
+
+func TestRecordChargesRecreation(t *testing.T) {
+	s := newTestSweeper(t)
+	mustRecord(t, s, time.Now(), answer(addrB, "previous"))
+	s.newPerSweep = 1
+	s.Client = deletingClient{s.Client}
+	err := s.record(context.Background(), time.Now(), []Found{answer(addrA, "first"), answer(addrB, "previous")})
+	if err == nil || !strings.Contains(err.Error(), "per sweep") {
+		t.Errorf("expected sweep limit, got %v", err)
+	}
+	if got := deviceNames(t, s); !slices.Equal(got, []string{"first"}) {
+		t.Errorf("unexpected devices: %v", got)
+	}
+}
+
+type emptyListClient struct{ client.Client }
+
+func (emptyListClient) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return nil
+}
+
+func TestRecordUsesCurrentCount(t *testing.T) {
+	s := newTestSweeper(t)
+	mustRecord(t, s, time.Now(), answer(addrA, "previous"))
+	s.total = 1
+	s.Client = emptyListClient{s.Client}
+	err := s.record(context.Background(), time.Now(), []Found{answer(addrB, "next")})
+	if err == nil || !strings.Contains(err.Error(), "limit of 1 devices") {
+		t.Errorf("expected total limit, got %v", err)
+	}
+	s.Client = k8sClient
+	if got := deviceNames(t, s); !slices.Equal(got, []string{"previous"}) {
+		t.Errorf("unexpected devices: %v", got)
+	}
+}
+
+type failedStatusClient struct{ client.Client }
+
+func (c failedStatusClient) Status() client.SubResourceWriter {
+	return failedStatusWriter{c.Client.Status()}
+}
+
+type failedStatusWriter struct{ client.SubResourceWriter }
+
+func (failedStatusWriter) Update(context.Context, client.Object, ...client.SubResourceUpdateOption) error {
+	return fmt.Errorf("status unavailable")
+}
+
+func TestRecordChargesCreateBeforeStatus(t *testing.T) {
+	s := newTestSweeper(t)
+	s.newPerSweep = 1
+	s.Client = failedStatusClient{s.Client}
+	err := s.record(context.Background(), time.Now(), []Found{answer(addrA, "first"), answer(addrB, "second")})
+	if err == nil || !strings.Contains(err.Error(), "status unavailable") || !strings.Contains(err.Error(), "per sweep") {
+		t.Errorf("expected status error and sweep limit, got %v", err)
+	}
+	if got := deviceNames(t, s); !slices.Equal(got, []string{"first"}) {
+		t.Errorf("unexpected devices: %v", got)
+	}
+}
+
 func TestRecordLimitsNewDevicesPerSweep(t *testing.T) {
 	found := []Found{
 		answer("192.0.2.1", "AABBCCDDEE33"),

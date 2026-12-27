@@ -155,6 +155,31 @@ func (s *Sweeper) RunOnce(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// creationBudget counts successful creates even if the later status write fails.
+type creationBudget struct {
+	client.Client
+	known, total, perSweep        int
+	created, overSweep, overTotal int
+}
+
+var errCreationLimit = errors.New("discovery: creation limit reached")
+
+func (b *creationBudget) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if b.known+b.created >= b.total {
+		b.overTotal++
+		return errCreationLimit
+	}
+	if b.created >= b.perSweep {
+		b.overSweep++
+		return errCreationLimit
+	}
+	if err := b.Client.Create(ctx, obj, opts...); err != nil {
+		return err
+	}
+	b.created++
+	return nil
+}
+
 // record writes the answers of one sweep to the ShellyDevice objects. The
 // result does not depend on the order of found, which is the order in which
 // the probes completed.
@@ -162,12 +187,12 @@ func (s *Sweeper) record(ctx context.Context, now time.Time, found []Found) erro
 	// The limit is far above maxDevices, so it cuts the list short only in a
 	// namespace that no longer gets new objects anyway.
 	var known shellyv1alpha1.ShellyDeviceList
-	if err := s.Client.List(ctx, &known, client.InNamespace(s.Namespace), client.Limit(maxSweepHosts)); err != nil {
+	if err := s.Reader.List(ctx, &known, client.InNamespace(s.Namespace), client.Limit(maxSweepHosts)); err != nil {
 		return fmt.Errorf("discovery: list devices: %w", err)
 	}
 
 	var errs []error
-	var created, overSweep, overTotal int
+	budget := &creationBudget{Client: s.Client, known: len(known.Items), total: s.total, perSweep: s.newPerSweep}
 	updated := make(map[string]string, len(found)) // object name -> address
 	names, claims := groupByDevice(found)
 	for _, name := range names {
@@ -192,30 +217,21 @@ func (s *Sweeper) record(ctx context.Context, now time.Time, found []Found) erro
 			}
 			continue
 		}
-		if isNew {
-			if len(known.Items)+created >= s.total {
-				overTotal++
-				continue
+		if err := applyDevice(ctx, budget, s.Namespace, now, *f, conflict == nil); err != nil {
+			if !errors.Is(err, errCreationLimit) {
+				errs = append(errs, err)
 			}
-			if created >= s.newPerSweep {
-				overSweep++
-				continue
-			}
-			created++
-		}
-		if err := applyDevice(ctx, s.Client, s.Namespace, now, *f, conflict == nil); err != nil {
-			errs = append(errs, err)
 			continue
 		}
 		updated[name] = f.Host
 	}
-	if overTotal > 0 {
+	if budget.overTotal > 0 {
 		errs = append(errs, fmt.Errorf(
-			"discovery: limit of %d devices reached: %d new devices not recorded", s.total, overTotal))
+			"discovery: limit of %d devices reached: %d new devices not recorded", s.total, budget.overTotal))
 	}
-	if overSweep > 0 {
+	if budget.overSweep > 0 {
 		errs = append(errs, fmt.Errorf(
-			"discovery: limit of %d new devices per sweep reached: %d left for the next sweep", s.newPerSweep, overSweep))
+			"discovery: limit of %d new devices per sweep reached: %d left for the next sweep", s.newPerSweep, budget.overSweep))
 	}
 	live := struct {
 		client.Reader

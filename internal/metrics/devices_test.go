@@ -660,3 +660,47 @@ shelly_registry_read_success `
 	}
 	check("", "1")
 }
+
+type overlappingReader struct {
+	client.Reader
+	afterGet func()
+}
+
+func (r *overlappingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Reader.Get(ctx, key, obj, opts...)
+	if next := r.afterGet; next != nil {
+		r.afterGet = nil
+		next()
+	}
+	return err
+}
+
+func TestRegistryDeletionDuringEarlierRead(t *testing.T) {
+	registry := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "registry", Namespace: testNamespace},
+		Data:       map[string]string{"device": `{"name":"Previous"}`},
+	}
+	store := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(registry,
+		makeDevice("device", "device", "current", true, metav1.ConditionTrue, "")).Build()
+	reader := &countingReader{Reader: store}
+	delayed := &overlappingReader{Reader: reader}
+	col := metrics.NewDeviceCollector(store, delayed, testNamespace, registry.Name)
+	// Complete a second scrape after the first Get has copied the old data
+	// but before the first scrape can publish it.
+	delayed.afterGet = func() {
+		if err := store.Delete(context.Background(), registry); err != nil {
+			t.Error(err)
+			return
+		}
+		testutil.CollectAndCount(col, "shelly_device_online")
+	}
+	testutil.CollectAndCount(col, "shelly_device_online")
+	reader.err = errors.New("unavailable")
+	const want = `# HELP shelly_device_online 1 if the device is online (answers discovery sweeps), 0 otherwise
+# TYPE shelly_device_online gauge
+shelly_device_online{appliance="",mac="device",name="current",room=""} 1
+`
+	if err := testutil.CollectAndCompare(col, strings.NewReader(want), "shelly_device_online"); err != nil {
+		t.Error(err)
+	}
+}

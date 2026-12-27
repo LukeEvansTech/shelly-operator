@@ -27,7 +27,7 @@ const (
 	// apply failed; earlier sections may have been applied.
 	ReasonApplyFailed = "ApplyFailed"
 	// ReasonCredentialsError: the profile references a password Secret
-	// that cannot be read (missing Secret/key or API error).
+	// that cannot be resolved (missing Secret, credential label or key, or API error).
 	ReasonCredentialsError = "CredentialsError"
 	// ReasonNotConverging: enforcement wrote the drifted sections but the
 	// device still reports the same drift; writes are paused for these

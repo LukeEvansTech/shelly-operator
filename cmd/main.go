@@ -42,6 +42,7 @@ import (
 	"github.com/LukeEvansTech/shelly-operator/internal/dashboard"
 	"github.com/LukeEvansTech/shelly-operator/internal/discovery"
 	"github.com/LukeEvansTech/shelly-operator/internal/exporterfeed"
+	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 	"github.com/LukeEvansTech/shelly-operator/internal/metrics"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	// +kubebuilder:scaffold:imports
@@ -104,6 +105,9 @@ func main() {
 		"ConfigMap holding per-device inventory metadata (name/room/type/note) keyed by lowercased MAC. Empty disables.")
 	flag.DurationVar(&reconcileInterval, "reconcile-interval", 5*time.Minute,
 		"Steady-state drift check interval per device (jittered).")
+	var deviceInventory bool
+	flag.BoolVar(&deviceInventory, "device-inventory", false,
+		"Read script and webhook counts on approved devices reporting auth enabled. Confirm list support before enabling.")
 	var firmwareUpdateSpacing time.Duration
 	flag.DurationVar(&firmwareUpdateSpacing, "firmware-update-spacing", 2*time.Minute,
 		"Minimum gap between two operator-initiated firmware updates, fleet-wide (profile updateWhenAvailable).")
@@ -244,6 +248,10 @@ func main() {
 
 	// +kubebuilder:scaffold:builder
 
+	var inventoryApproved func(*shellyv1alpha1.ShellyDevice) bool
+	if deviceInventory {
+		inventoryApproved = fleet.Approved
+	}
 	if err := (&controller.ShellyDeviceReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
@@ -257,6 +265,8 @@ func main() {
 		RegistryName:  registryName,
 		Interval:      reconcileInterval,
 		UpdateSpacing: firmwareUpdateSpacing,
+
+		InventoryApproved: inventoryApproved,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "ShellyDevice")
 		os.Exit(1)

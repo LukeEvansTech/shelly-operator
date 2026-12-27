@@ -16,6 +16,33 @@ import (
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
 )
 
+// A new approval can be valid in its own right, even for the same address.
+// Only the original object and generation may continue this run.
+func sameApproval(start, current *shellyv1alpha1.ShellyDevice) bool {
+	return current.UID == start.UID && current.Generation == start.Generation &&
+		current.DeletionTimestamp.IsZero() && !current.Spec.Paused && current.Status.Online &&
+		current.Status.Address == start.Status.Address && current.Status.DeviceID == start.Status.DeviceID &&
+		fleet.Approved(current) && shellyv1alpha1.DiscoveryReady(current)
+}
+
+// A failed API read can carry the same URL error as a device transport failure.
+var errApprovalRead = errors.New("reading device approval")
+
+// Read directly before sending a request or merging results after a conflict.
+func (r *ShellyDeviceReconciler) currentDevice(ctx context.Context, start *shellyv1alpha1.ShellyDevice) (*shellyv1alpha1.ShellyDevice, error) {
+	if r.Reader == nil {
+		return nil, errors.New("checking device approval requires a direct reader")
+	}
+	var current shellyv1alpha1.ShellyDevice
+	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(start), &current); err != nil {
+		return nil, fmt.Errorf("%w: %w", errApprovalRead, err)
+	}
+	if !sameApproval(start, &current) || shellyv1alpha1.DeviceObjectName(current.Status.MAC) != start.Name {
+		return nil, fleet.ErrOtherDevice
+	}
+	return &current, nil
+}
+
 func (r *ShellyDeviceReconciler) readConfig(ctx context.Context, dev *shellyv1alpha1.ShellyDevice, c *shelly.Client, hadAuth bool) (map[string]json.RawMessage, error) {
 	if shellyv1alpha1.DeviceObjectName(dev.Status.MAC) != dev.Name {
 		r.dropClient(c)
@@ -76,12 +103,9 @@ func (r *ShellyDeviceReconciler) checkEnrollment(ctx context.Context, dev *shell
 	if c.RequiresAuth() {
 		return nil
 	}
-	var current shellyv1alpha1.ShellyDevice
-	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(dev), &current); err != nil {
+	current, err := r.currentDevice(ctx, dev)
+	if err != nil {
 		return err
-	}
-	if current.UID != dev.UID || !current.DeletionTimestamp.IsZero() {
-		return fmt.Errorf("device changed during configuration")
 	}
 	if shellyv1alpha1.AuthRequired(&current.Status) {
 		c.RequireAuth()
@@ -141,14 +165,9 @@ func (r *ShellyDeviceReconciler) saveAuthChange(ctx context.Context, dev *shelly
 		}
 		// Merge into the current object, never an informer copy or a
 		// replacement that happens to have the same name.
-		next = &shellyv1alpha1.ShellyDevice{}
-		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(dev), next); err != nil {
+		next, err = r.currentDevice(ctx, dev)
+		if err != nil {
 			return err
-		}
-		if next.UID != dev.UID || !next.DeletionTimestamp.IsZero() || !fleet.Approved(next) ||
-			next.Status.Address != dev.Status.Address || next.Status.DeviceID != dev.Status.DeviceID ||
-			shellyv1alpha1.DeviceObjectName(next.Status.MAC) != dev.Name {
-			return fleet.ErrOtherDevice
 		}
 	}
 }

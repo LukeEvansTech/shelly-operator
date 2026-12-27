@@ -115,24 +115,26 @@ func (r *ShellyDeviceReconciler) updateIfAvailable(
 func (r *ShellyDeviceReconciler) recordUpdateAttempt(
 	ctx context.Context, dev *shellyv1alpha1.ShellyDevice, attempt *shellyv1alpha1.FirmwareUpdateAttempt,
 ) bool {
-	base := dev.DeepCopy()
-	dev.Status.LastFirmwareUpdate = attempt
-	if err := r.Status().Patch(ctx, dev, client.MergeFrom(base)); err == nil {
+	save := func(base *shellyv1alpha1.ShellyDevice) bool {
+		next := base.DeepCopy()
+		next.Status.LastFirmwareUpdate = attempt
+		patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+		if err := r.Status().Patch(ctx, next, patch); err != nil {
+			return false
+		}
+		*dev = *next
 		return true
 	}
-	var fresh shellyv1alpha1.ShellyDevice
-	if err := r.Get(ctx, client.ObjectKeyFromObject(dev), &fresh); err == nil {
-		freshBase := fresh.DeepCopy()
-		fresh.Status.LastFirmwareUpdate = attempt
-		if err := r.Status().Patch(ctx, &fresh, client.MergeFrom(freshBase)); err == nil {
-			return true
-		}
+	if save(dev) {
+		return true
+	}
+	if fresh, err := r.currentDevice(ctx, dev); err == nil && save(fresh) {
+		return true
 	}
 	if r.Recorder != nil {
 		r.Recorder.Event(dev, corev1.EventTypeWarning, "FirmwareUpdateNotRecorded",
 			"could not persist status.lastFirmwareUpdate")
 	}
-	dev.Status.LastFirmwareUpdate = base.Status.LastFirmwareUpdate
 	return false
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -81,6 +82,44 @@ func TestReconcileReportsTooManySwitches(t *testing.T) {
 	})
 
 	checkRefusedAnswer(t, ns, "aabbccddeeb1", fake, "17 switch components, more than the limit of 16")
+}
+
+type wifiApprovalReader struct {
+	client.Reader
+	device *shellytest.Device
+}
+
+func (r wifiApprovalReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*shellyv1alpha1.ShellyDevice); ok {
+		calls := r.device.RecordedCalls()
+		if len(calls) > 0 && calls[len(calls)-1].Method == rpcWifiSetConfig {
+			return &url.Error{Op: "Get", URL: "https://api.invalid", Err: errors.New("API read failed")}
+		}
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestWifiRecheckReportsApprovalReadFailure(t *testing.T) {
+	ns := newNamespace(t)
+	fake := &shellytest.Device{ID: "fixture", MAC: "fixture", Gen: 2, InitialConfig: map[string]map[string]any{
+		"wifi": {"sta": map[string]any{"enable": true, "ssid": "before"}},
+	}}
+	srv := shellytest.New(fake)
+	defer srv.Close()
+	dev := createDevice(t, ns, fake.MAC, hostOf(srv.URL), true, false, "")
+	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
+		Wifi: &shellyv1alpha1.WifiSection{
+			Sta: &shellyv1alpha1.WifiNetwork{Enable: new(true), SSID: "after"},
+		},
+	})
+	r, _ := newReconciler()
+	r.Reader = wifiApprovalReader{Reader: r.Reader, device: fake}
+	got := reconcile(t, r, ns, dev.Name)
+	cond := meta.FindStatusCondition(got.Status.Conditions, shellyv1alpha1.ConditionInSync)
+	if cond == nil || cond.Status != metav1.ConditionUnknown || cond.Reason != shellyv1alpha1.ReasonConfigFetchFailed ||
+		!strings.Contains(cond.Message, "API read failed") {
+		t.Fatalf("expected the API read failure after Wi-Fi apply, got %+v", cond)
+	}
 }
 
 func TestWifiRecheckReportsSwitchLimit(t *testing.T) {

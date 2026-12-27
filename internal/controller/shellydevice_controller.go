@@ -53,9 +53,8 @@ type ShellyDeviceReconciler struct {
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
 
-	// Reader reads the name-map ConfigMap. Wired to mgr.GetAPIReader() so
-	// the manager's cache doesn't start informers for every ConfigMap in
-	// the cluster just for one object.
+	// Reader uses mgr.GetAPIReader() for current device approvals and
+	// for ConfigMaps and Secrets that need no informers.
 	Reader client.Reader
 
 	// HTTP overrides the device RPC client (nil = shelly default, 10s).
@@ -157,9 +156,6 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonPendingApproval,
 			msg, nil, dev.Status.MatchedProfile)
 	}
-	// Every patch below refreshes dev from the API server, where discovery
-	// may have recorded a new address. Keep to the approved one all cycle.
-	addr, deviceID, hadAuth := key.addr, dev.Spec.Approval.DeviceID, shellyv1alpha1.AuthRequired(&dev.Status)
 	// An update the operator started is still installing: send the device
 	// nothing -- no config write, no reboot -- until it settles.
 	if inFlight, wait := updateInFlight(&dev, time.Now()); inFlight {
@@ -208,15 +204,27 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 	}
 	warns = appendProfileWarnings(profile, desiredName, warns)
 
-	// Stamp registry metadata (room/appliance labels, note annotation) before
-	// the drift check so the object is always current regardless of profile state.
+	// Patches refresh dev. Keep the original approval for every request,
+	// including requests sent by a client reused from an earlier cycle.
+	start := dev.DeepCopy()
 	if err := r.stampRegistry(ctx, &dev); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
 			err.Error(), nil, profile.Name)
 	}
+	if !sameApproval(start, &dev) {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
 
-	c := r.deviceClient(key, deviceID, password)
-	defer r.retireInvalid(ctx, key, deviceID, c)
+	ctx = shelly.WithSendCheck(ctx, func(ctx context.Context) error {
+		_, err := r.currentDevice(ctx, start)
+		return err
+	})
+	c := r.deviceClient(key, start.Spec.Approval.DeviceID, password)
+	defer r.retireInvalid(ctx, start, c)
+	hadAuth := shellyv1alpha1.AuthRequired(&start.Status)
 	actual, err := r.readConfig(ctx, &dev, c, hadAuth)
 	if err != nil {
 		return r.configFailure(ctx, &dev, c, password, profile.Name, err)
@@ -259,7 +267,7 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 		var enforceResult ctrl.Result
 		var enforceErr error
 		var done bool
-		findings, enforceResult, enforceErr, done = r.runEnforce(ctx, c, &dev, addr, hadAuth, profile, desired, desiredName, password, wifiPw, findings, warns)
+		findings, enforceResult, enforceErr, done = r.runEnforce(ctx, c, &dev, key.addr, hadAuth, profile, desired, desiredName, password, wifiPw, findings, warns)
 		if done {
 			return enforceResult, enforceErr
 		}
@@ -541,7 +549,7 @@ func (r *ShellyDeviceReconciler) dropClient(c *shelly.Client) {
 
 // Includes best-effort status calls and the post-write recheck. Re-read
 // before changing online state and let concurrent discovery updates win.
-func (r *ShellyDeviceReconciler) retireInvalid(ctx context.Context, key deviceKey, id string, c *shelly.Client) {
+func (r *ShellyDeviceReconciler) retireInvalid(ctx context.Context, start *shellyv1alpha1.ShellyDevice, c *shelly.Client) {
 	if !c.Invalid() {
 		return
 	}
@@ -549,23 +557,15 @@ func (r *ShellyDeviceReconciler) retireInvalid(ctx context.Context, key deviceKe
 	if !c.IdentityChanged() {
 		return
 	}
-	var current shellyv1alpha1.ShellyDevice
-	reader := r.Reader
-	if reader == nil {
-		reader = r.Client
-	}
-	if err := reader.Get(ctx, key.object, &current); err != nil {
-		if !apierrors.IsNotFound(err) {
+	current, err := r.currentDevice(ctx, start)
+	if err != nil {
+		if !apierrors.IsNotFound(err) && !errors.Is(err, fleet.ErrOtherDevice) {
 			logf.FromContext(ctx).Error(err, "Reading device after identity change")
 		}
 		return
 	}
-	if current.UID != key.uid || current.Status.Address != key.addr ||
-		current.Status.DeviceID != id || !current.Status.Online {
-		return
-	}
 	current.Status.Online = false
-	if err := r.Status().Update(ctx, &current); err != nil && !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
+	if err := r.Status().Update(ctx, current); err != nil && !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
 		logf.FromContext(ctx).Error(err, "Recording changed device identity")
 	}
 }
@@ -621,7 +621,7 @@ func (r *ShellyDeviceReconciler) stampSysStatus(ctx context.Context, c *shelly.C
 	base := dev.DeepCopy()
 	dev.Status.AvailableFirmware = wantFW
 	dev.Status.RestartRequired = st.RestartRequired
-	if err := r.Status().Patch(ctx, dev, client.MergeFrom(base)); err != nil {
+	if err := r.Status().Patch(ctx, dev, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		// Best-effort: keep the object consistent and retry next reconcile.
 		dev.Status.AvailableFirmware = base.Status.AvailableFirmware
 		dev.Status.RestartRequired = base.Status.RestartRequired
@@ -694,7 +694,7 @@ func (r *ShellyDeviceReconciler) rebootIfRequested(
 	}
 	base := dev.DeepCopy()
 	dev.Status.RestartRequired = false
-	if err := r.Status().Patch(ctx, dev, client.MergeFrom(base)); err != nil {
+	if err := r.Status().Patch(ctx, dev, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		dev.Status.RestartRequired = base.Status.RestartRequired
 	}
 	return true
@@ -719,9 +719,8 @@ func authEnableOf(p *shellyv1alpha1.ShellyProfile) *bool {
 // stampRegistry reads the registry ConfigMap entry for dev and ensures the
 // device object carries the matching room/appliance labels and note
 // annotation. It merges carefully -- never clobbering discovery's model/app
-// labels or any other pre-existing labels. It only calls Update when
-// something actually changed, and tolerates conflict errors gracefully
-// (the next reconcile will retry).
+// labels or any other pre-existing labels. A conflict ends this cycle
+// so the next reconcile can start from the new record.
 func (r *ShellyDeviceReconciler) stampRegistry(ctx context.Context, dev *shellyv1alpha1.ShellyDevice) error {
 	entry, err := fleet.ResolveRegistry(ctx, r.Reader, dev, r.RegistryName)
 	if err != nil {
@@ -816,12 +815,7 @@ func (r *ShellyDeviceReconciler) stampRegistry(ctx context.Context, dev *shellyv
 		delete(dev.Annotations, shellyv1alpha1.AnnotationNote)
 	}
 
-	if err := r.Patch(ctx, dev, client.MergeFrom(base)); err != nil {
-		if apierrors.IsConflict(err) {
-			// Stale resourceVersion: another writer changed the object. Our
-			// update will land on the next reconcile.
-			return nil
-		}
+	if err := r.Patch(ctx, dev, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("stamping registry labels: %w", err)
 	}
 	return nil

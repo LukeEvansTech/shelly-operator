@@ -41,7 +41,7 @@ func TestClientLifetime(t *testing.T) {
 	if _, err := c.GetConfig(t.Context()); err == nil {
 		t.Fatal("expected transport error")
 	}
-	r.retireInvalid(t.Context(), other, "device", c)
+	r.retireInvalid(t.Context(), &shellyv1alpha1.ShellyDevice{}, c)
 	if len(r.clients) != 0 {
 		t.Fatal("failed client retained")
 	}

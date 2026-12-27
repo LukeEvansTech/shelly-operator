@@ -18,7 +18,7 @@ func Probe(ctx context.Context, hc *http.Client, host string) (*DeviceInfo, erro
 	if err != nil {
 		return nil, err
 	}
-	resp, err := withoutRedirects(hc).Do(req)
+	resp, err := doRequest(withoutRedirects(hc), req)
 	if err != nil {
 		return nil, fmt.Errorf("shelly: probe %s: %w", host, err)
 	}

@@ -3,7 +3,9 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -2181,6 +2183,134 @@ func rebootCalled(fake *shellytest.Device) bool {
 		}
 	}
 	return false
+}
+
+type inventoryStub struct {
+	methods []string
+	replies map[string]string
+}
+
+func (s *inventoryStub) Call(ctx context.Context, method string, params, result any) error {
+	s.methods = append(s.methods, method)
+	if _, ok := ctx.Deadline(); !ok || params != nil {
+		return errors.New("expected a bounded list read")
+	}
+	switch reply := s.replies[method]; reply {
+	case "":
+		return errors.New("unsupported")
+	case "timeout":
+		return context.DeadlineExceeded
+	default:
+		return json.Unmarshal([]byte(reply), result)
+	}
+}
+
+func TestReadInventory(t *testing.T) {
+	for _, tc := range []struct {
+		name, scripts, hooks, want string
+		status                     metav1.ConditionStatus
+	}{
+		{"counts", `{"scripts":[{"id":1,"data":"ignored"},{"id":2}]}`, `{"hooks":[]}`,
+			"scripts=2 webhooks=0", metav1.ConditionTrue},
+		{"unsupported", "", `{"hooks":[{"id":0}]}`, "scripts=unknown webhooks=1", metav1.ConditionUnknown},
+		{"missing", `{}`, `{"hooks":null}`, "scripts=unknown webhooks=unknown", metav1.ConditionUnknown},
+		{"shape", `{"scripts":[{}]}`, `{"hooks":false}`, "scripts=unknown webhooks=unknown", metav1.ConditionUnknown},
+		{"timeout", `{"scripts":[]}`, "timeout", "scripts=0 webhooks=unknown", metav1.ConditionUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dev := &shellyv1alpha1.ShellyDevice{}
+			dev.Status.Online, dev.Status.AuthEnabled, dev.Status.Address = true, true, t.Name()
+			r := &ShellyDeviceReconciler{InventoryApproved: func(*shellyv1alpha1.ShellyDevice) bool { return true }}
+			c := &inventoryStub{replies: map[string]string{"Script.List": tc.scripts, "Webhook.List": tc.hooks}}
+			wantSync := metav1.Condition{Type: shellyv1alpha1.ConditionInSync, Status: metav1.ConditionTrue}
+			dev.Status.Conditions = []metav1.Condition{wantSync}
+			r.setInventory(dev, readInventory(t.Context(), c, r.inventoryTarget(dev), r.inventoryTarget(dev)))
+			if !slices.Equal(c.methods, []string{"Script.List", "Webhook.List"}) {
+				t.Fatalf("unexpected calls %v", c.methods)
+			}
+			got := meta.FindStatusCondition(dev.Status.Conditions, inventoryCondition)
+			if got == nil || got.Message != tc.want || got.Status != tc.status || dev.Status.Conditions[0] != wantSync {
+				t.Fatalf("unexpected conditions %v", dev.Status.Conditions)
+			}
+			r.InventoryApproved = nil
+			r.setInventory(dev, inventoryCounts{})
+			if len(dev.Status.Conditions) != 1 || dev.Status.Conditions[0] != wantSync {
+				t.Fatal("disable should clear only the inventory condition")
+			}
+		})
+	}
+}
+
+func TestInventoryEligibility(t *testing.T) {
+	dev := &shellyv1alpha1.ShellyDevice{}
+	dev.Status.Online, dev.Status.AuthEnabled, dev.Status.Address = true, true, t.Name()
+	r := &ShellyDeviceReconciler{}
+	c := &inventoryStub{}
+	check := func(start inventoryTarget) {
+		t.Helper()
+		counts := readInventory(t.Context(), c, start, r.inventoryTarget(dev))
+		if len(c.methods) != 0 || counts != (inventoryCounts{}) {
+			t.Fatal("unexpected list request or result")
+		}
+	}
+	check(r.inventoryTarget(dev))
+	allowed := false
+	r.InventoryApproved = func(*shellyv1alpha1.ShellyDevice) bool { return allowed }
+	check(r.inventoryTarget(dev))
+	allowed = true
+	start := r.inventoryTarget(dev)
+	allowed = false
+	check(start)
+	allowed = true
+	dev.Status.AuthEnabled = false
+	check(start)
+	dev.Status.AuthEnabled = true
+	dev.Generation++
+	check(start)
+	dev.Generation--
+	dev.Status.Address = t.Name() + "-changed"
+	check(start)
+}
+
+func TestRebootPrecedesInventory(t *testing.T) {
+	ns := newNamespace(t)
+	key := strings.Repeat("b", 12)
+	fake := &shellytest.Device{
+		ID: key, MAC: key, Gen: 2, Password: t.Name(), RestartRequired: true,
+		InitialConfig: map[string]map[string]any{
+			"sys": {"device": map[string]any{"eco_mode": true}},
+		},
+	}
+	srv := shellytest.New(fake)
+	defer srv.Close()
+	dev := createDevice(t, ns, key, hostOf(srv.URL), true, false, "")
+	dev.Status.AuthEnabled = true
+	if err := k8sClient.Status().Update(t.Context(), dev); err != nil {
+		t.Fatal(err)
+	}
+	createPasswordSecret(t, ns, t.Name())
+	createRebootProfile(t, ns, shellyv1alpha1.ModeEnforce, true, shellyv1alpha1.ProfileConfig{
+		System: &shellyv1alpha1.SystemSection{EcoMode: new(true)},
+		Auth: &shellyv1alpha1.AuthSection{
+			Enable:            new(true),
+			PasswordSecretRef: &shellyv1alpha1.SecretKeyRef{Name: "device-admin", Key: "password"},
+		},
+	})
+	r, _ := newReconciler()
+	r.InventoryApproved = func(*shellyv1alpha1.ShellyDevice) bool { return true }
+	got := reconcile(t, r, ns, key)
+	if !rebootCalled(fake) {
+		t.Fatal("expected the pending reboot")
+	}
+	for _, call := range fake.RecordedCalls() {
+		if call.Method == "Script.List" || call.Method == "Webhook.List" {
+			t.Fatal("expected inventory to wait for the next reconcile")
+		}
+	}
+	condition := meta.FindStatusCondition(got.Status.Conditions, inventoryCondition)
+	if condition == nil || condition.Status != metav1.ConditionUnknown {
+		t.Fatal("expected unknown inventory during the reboot")
+	}
 }
 
 // A device already carrying the standing restart_required flag must surface it

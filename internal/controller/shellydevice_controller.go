@@ -57,6 +57,10 @@ type ShellyDeviceReconciler struct {
 	// HTTP overrides the device RPC client (nil = shelly default, 10s).
 	HTTP *http.Client
 
+	// InventoryApproved checks eligibility for optional read-only inventory.
+	// Nil disables the extra reads and removes the condition on the next finish.
+	InventoryApproved func(*shellyv1alpha1.ShellyDevice) bool
+
 	// NameMapName is the ConfigMap (in the device's namespace) mapping
 	// lowercased MAC -> desired device name. "" disables the name map.
 	NameMapName string
@@ -113,6 +117,7 @@ func (r *ShellyDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 
+	inventoryStart := r.inventoryTarget(&dev)
 	var profiles shellyv1alpha1.ShellyProfileList
 	if err := r.List(ctx, &profiles, client.InNamespace(dev.Namespace)); err != nil {
 		return ctrl.Result{}, err
@@ -216,20 +221,18 @@ func (r *ShellyDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}
 	}
 
-	// Last device-touching step of the reconcile: everything below is a
-	// Kubernetes status write, so a device that is mid-restart cannot break
-	// it. Acts only on the flag the DEVICE reports, never on a SetConfig
-	// response -- so a write that needs a restart is rebooted on the next
-	// reconcile, once the device itself confirms it. Gated on sysStatusFresh
-	// so a failed Sys.GetStatus this cycle can never make a stale cached
-	// RestartRequired trigger a reboot.
-	r.rebootIfRequested(ctx, c, &dev, profile, sys.restartRequired, sys.fresh)
+	// A reboot attempt ends device communication for this cycle. Give it
+	// priority over optional reads, including when the reply is uncertain.
+	var counts inventoryCounts
+	if !r.rebootIfRequested(ctx, c, &dev, profile, sys.restartRequired, sys.fresh) {
+		counts = readInventory(ctx, c, inventoryStart, r.inventoryTarget(&dev))
+	}
 
 	if len(findings) == 0 {
-		return r.finish(ctx, &dev, metav1.ConditionTrue, shellyv1alpha1.ReasonInSync,
+		return r.finishWithInventory(ctx, &dev, counts, metav1.ConditionTrue, shellyv1alpha1.ReasonInSync,
 			withWarnings(fmt.Sprintf("configuration matches profile %s", profile.Name), warns), nil, profile.Name)
 	}
-	return r.finish(ctx, &dev, metav1.ConditionFalse, shellyv1alpha1.ReasonDrifted,
+	return r.finishWithInventory(ctx, &dev, counts, metav1.ConditionFalse, shellyv1alpha1.ReasonDrifted,
 		withWarnings(drift.Summarize(findings), warns), findings, profile.Name)
 }
 
@@ -384,14 +387,46 @@ func (r *ShellyDeviceReconciler) enforceAndRecheck(
 	return findings, res.applied, authNow, nil
 }
 
+func (r *ShellyDeviceReconciler) inventoryTarget(dev *shellyv1alpha1.ShellyDevice) inventoryTarget {
+	if r.InventoryApproved == nil || !dev.Status.Online || !dev.Status.AuthEnabled ||
+		dev.Spec.Paused || !r.InventoryApproved(dev) {
+		return inventoryTarget{}
+	}
+	return inventoryTarget{address: dev.Status.Address, generation: dev.Generation}
+}
+
+func (r *ShellyDeviceReconciler) setInventory(dev *shellyv1alpha1.ShellyDevice, counts inventoryCounts) {
+	if r.InventoryApproved == nil {
+		meta.RemoveStatusCondition(&dev.Status.Conditions, inventoryCondition)
+		return
+	}
+	status, reason := metav1.ConditionTrue, "ListsRead"
+	if counts.scripts == nil || counts.hooks == nil {
+		status, reason = metav1.ConditionUnknown, "Incomplete"
+	}
+	meta.SetStatusCondition(&dev.Status.Conditions, metav1.Condition{
+		Type:               inventoryCondition,
+		Status:             status,
+		Reason:             reason,
+		Message:            "scripts=" + countText(counts.scripts) + " webhooks=" + countText(counts.hooks),
+		ObservedGeneration: dev.Generation,
+	})
+}
+
 // finish records the reconcile outcome on status, emits an Event when the
 // condition transitions, and schedules the next check.
 func (r *ShellyDeviceReconciler) finish(ctx context.Context, dev *shellyv1alpha1.ShellyDevice,
 	status metav1.ConditionStatus, reason, message string, findings []drift.Finding, matchedProfile string) (ctrl.Result, error) {
+	return r.finishWithInventory(ctx, dev, inventoryCounts{}, status, reason, message, findings, matchedProfile)
+}
 
-	prev := meta.FindStatusCondition(dev.Status.Conditions, shellyv1alpha1.ConditionInSync)
+func (r *ShellyDeviceReconciler) finishWithInventory(ctx context.Context, dev *shellyv1alpha1.ShellyDevice,
+	counts inventoryCounts, status metav1.ConditionStatus, reason, message string,
+	findings []drift.Finding, matchedProfile string) (ctrl.Result, error) {
+
 	base := dev.DeepCopy()
-
+	prev := meta.FindStatusCondition(base.Status.Conditions, shellyv1alpha1.ConditionInSync)
+	r.setInventory(dev, counts)
 	dev.Status.MatchedProfile = matchedProfile
 	dev.Status.DriftedSections = drift.Sections(findings)
 	meta.SetStatusCondition(&dev.Status.Conditions, metav1.Condition{
@@ -537,16 +572,17 @@ type sysRead struct {
 // carried over from a prior reconcile (a failed Sys.GetStatus this cycle) or
 // rolled back after a failed status patch, and treating either as current
 // risks an unnecessary reboot on a transient failure. Skip whenever the read
-// did not demonstrably succeed this cycle.
+// did not demonstrably succeed this cycle. The result is true whenever a
+// reboot was attempted, even if the device did not acknowledge it.
 func (r *ShellyDeviceReconciler) rebootIfRequested(
 	ctx context.Context, c *shelly.Client, dev *shellyv1alpha1.ShellyDevice, profile *shellyv1alpha1.ShellyProfile,
 	restartRequired, sysStatusFresh bool,
-) {
+) bool {
 	if profile == nil || !profile.Spec.RebootWhenRequired || profile.Spec.Mode != shellyv1alpha1.ModeEnforce {
-		return
+		return false
 	}
 	if !sysStatusFresh || !restartRequired {
-		return
+		return false
 	}
 	ok, err := withinRebootWindow(time.Now(), profile.Spec.RebootWindow)
 	if err != nil {
@@ -557,10 +593,10 @@ func (r *ShellyDeviceReconciler) rebootIfRequested(
 			r.Recorder.Event(dev, corev1.EventTypeWarning, "RebootWindowInvalid",
 				fmt.Sprintf("not rebooting: %v", err))
 		}
-		return
+		return false
 	}
 	if !ok {
-		return
+		return false
 	}
 	if err := c.Reboot(ctx); err != nil {
 		// The device drops the connection as it restarts, so a transport
@@ -570,7 +606,7 @@ func (r *ShellyDeviceReconciler) rebootIfRequested(
 			r.Recorder.Event(dev, corev1.EventTypeWarning, "RebootFailed",
 				fmt.Sprintf("reboot requested but the call did not complete cleanly: %v", err))
 		}
-		return
+		return true
 	}
 	if r.Recorder != nil {
 		r.Recorder.Event(dev, corev1.EventTypeNormal, "Rebooted",
@@ -581,6 +617,7 @@ func (r *ShellyDeviceReconciler) rebootIfRequested(
 	if err := r.Status().Patch(ctx, dev, client.MergeFrom(base)); err != nil {
 		dev.Status.RestartRequired = base.Status.RestartRequired
 	}
+	return true
 }
 
 // withWarnings appends non-fatal warnings to a condition message.

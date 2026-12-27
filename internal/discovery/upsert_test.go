@@ -21,7 +21,7 @@ func TestApplyDeviceCreatesAndUpdates(t *testing.T) {
 		Model: "SNPL-00112UK", App: "PlusPlugUK", Gen: 2,
 		Firmware: "fw-1", AuthEnabled: false, Name: "",
 	}}
-	if err := applyDevice(ctx, k8sClient, ns, now, f); err != nil {
+	if err := applyDevice(ctx, k8sClient, ns, now, f, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -61,7 +61,7 @@ func TestApplyDeviceCreatesAndUpdates(t *testing.T) {
 		Gen: f.Info.Gen, Firmware: "fw-2", AuthEnabled: true, Name: "PDU-01",
 	}
 	later := now.Add(time.Minute)
-	if err := applyDevice(ctx, k8sClient, ns, later, f2); err != nil {
+	if err := applyDevice(ctx, k8sClient, ns, later, f2, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := k8sClient.Get(ctx, key, &dev); err != nil {
@@ -76,7 +76,7 @@ func TestApplyDeviceCreatesAndUpdates(t *testing.T) {
 	}
 }
 
-func TestApplyDeviceRefreshesLabelsPreservesUserLabels(t *testing.T) {
+func TestApplyDeviceKeepsIdentityAndUserLabels(t *testing.T) {
 	ctx := context.Background()
 	ns := newNamespace(t)
 	now := time.Now()
@@ -85,7 +85,7 @@ func TestApplyDeviceRefreshesLabelsPreservesUserLabels(t *testing.T) {
 		ID: "dev-aabbccddee10", MAC: "AABBCCDDEE10",
 		Model: "SNPL-00112UK", App: "PlusPlugUK", Gen: 2,
 	}}
-	if err := applyDevice(ctx, k8sClient, ns, now, f); err != nil {
+	if err := applyDevice(ctx, k8sClient, ns, now, f, true); err != nil {
 		t.Fatal(err)
 	}
 
@@ -99,20 +99,20 @@ func TestApplyDeviceRefreshesLabelsPreservesUserLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Firmware update changes the app name; labels must refresh.
+	// A conflicting report must leave the established identity intact.
 	f2 := f
 	f2.Info = &shelly.DeviceInfo{
 		ID: f.Info.ID, MAC: f.Info.MAC, Model: f.Info.Model,
 		App: "PlusPlugUKv2", Gen: 3,
 	}
-	if err := applyDevice(ctx, k8sClient, ns, now, f2); err != nil {
-		t.Fatal(err)
+	if err := applyDevice(ctx, k8sClient, ns, now, f2, true); err == nil {
+		t.Fatal("expected identity conflict")
 	}
 	if err := k8sClient.Get(ctx, key, &dev); err != nil {
 		t.Fatal(err)
 	}
-	if dev.Labels[shellyv1alpha1.LabelApp] != "PlusPlugUKv2" || dev.Labels[shellyv1alpha1.LabelGen] != "3" {
-		t.Errorf("labels not refreshed: %v", dev.Labels)
+	if dev.Status.App != f.Info.App || dev.Status.Gen != int32(f.Info.Gen) || dev.Labels[shellyv1alpha1.LabelApp] != f.Info.App || shellyv1alpha1.DiscoveryReady(&dev) {
+		t.Errorf("identity changed: %v", dev.Labels)
 	}
 	if dev.Labels["user/zone"] != "rack-1" {
 		t.Errorf("user label clobbered: %v", dev.Labels)

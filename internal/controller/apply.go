@@ -32,30 +32,18 @@ type applyResult struct {
 // stops at the first failure and returns what was applied so far; callers
 // surface the error on the InSync condition. The auth pseudo-section is
 // special-cased to Shelly.SetAuth and needs the device id (fetched via
-// a probe of addr, c's address) plus the resolved password. The wifi
+// a checked probe) plus the resolved password. The wifi
 // section is special-cased to inject the resolved network passwords via
 // wifiPayload before the write.
 // The firmware pseudo-section is special-cased to applyFirmware (schedule-job writes).
-func (r *ShellyDeviceReconciler) applyFindings(ctx context.Context, c *shelly.Client, addr string,
+func (r *ShellyDeviceReconciler) applyFindings(ctx context.Context, c *shelly.Client, dev *shellyv1alpha1.ShellyDevice,
 	desired map[string]map[string]any, findings []drift.Finding, authEnable, fwEnable *bool, password string, wifiPw fleet.WifiPasswords, profile *shellyv1alpha1.ShellyProfile) (applyResult, error) {
 
 	var res applyResult
 	for _, section := range drift.ApplyOrder(drift.Sections(findings)) {
 		switch {
 		case section == sectionAuth:
-			targetOn := authEnable != nil && *authEnable
-			if targetOn && password == "" {
-				return res, fmt.Errorf("auth: no password available (set spec.config.auth.passwordSecretRef)")
-			}
-			info, err := shelly.Probe(ctx, r.rpcHTTPClient(), addr)
-			if err != nil {
-				return res, fmt.Errorf("auth: probing for device id: %w", err)
-			}
-			pw := password
-			if !targetOn {
-				pw = "" // disable auth
-			}
-			if err := c.SetAuth(ctx, info.ID, pw); err != nil {
+			if err := r.applyAuth(ctx, c, dev, authEnable != nil && *authEnable, password); err != nil {
 				return res, fmt.Errorf("auth: %w", err)
 			}
 		case section == sectionFirmware:
@@ -77,7 +65,12 @@ func (r *ShellyDeviceReconciler) applyFindings(ctx context.Context, c *shelly.Cl
 				return res, fmt.Errorf("schedule: %w", err)
 			}
 		case section == sectionWifi:
+			if err := r.checkEnrollment(ctx, dev, c); err != nil {
+				return res, err
+			}
+			r.dropClient(c) // a write attempt can move the device even if its reply is lost
 			restart, err := c.SetConfig(ctx, section, wifiPayload(desired[section], wifiPw))
+			c.ForgetChallenge()
 			if err != nil {
 				return res, fmt.Errorf("%s: %w", section, err)
 			}

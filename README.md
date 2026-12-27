@@ -74,6 +74,50 @@ kubectl get shellydevices -n <namespace> -o json | jq '{
 kubectl apply --server-side --field-manager=device-approval -f approvals.json
 ```
 
+### Accepting a firmware identity change
+
+When several addresses report the same device, discovery warns and keeps
+the recorded address if it still answers. Multiple claims or a changed
+model, app or generation set the `DiscoveryConflict` condition. An empty
+model or app is a recorded value too. Profile selection and live reads wait
+until a single answer matches again. A device can age offline while its
+identity is in doubt.
+
+For an intentional change, verify the device and all five new values
+independently. Add this annotation to the existing ShellyDevice, replacing
+the placeholders and using the verified numeric generation.
+
+```yaml
+metadata:
+  annotations:
+    shelly.thirdimpact.io/accept-discovery: >-
+      {"deviceID":"<id>","address":"<host>","model":"<model>","app":"<app>","gen":3}
+```
+
+The next sweep with a single matching answer consumes the annotation,
+refreshes the labels and status, and keeps the spec. This is a one-time
+operation. Remove an unused annotation if the device reverts. If a status
+write conflicts after consumption, verify the values again before repeating
+the step. A changed ID or address still needs its own `spec.approval`.
+
+### Device authentication
+
+The operator checks the approved device ID and the object name derived from
+the MAC before each RPC attempt. The digest realm must equal the full ID.
+Once authentication has been observed or enrollment starts, the
+`AuthRequired` status condition persists across sweeps and restarts.
+The separate `status.authEnabled` field still reports the latest observation.
+A confirmed disable through the profile sets `AuthRequired` to false.
+Discovery uses the sweep start time to order observations. A sweep started
+before the disable or in the same second cannot restore the requirement.
+A later positive observation establishes it again.
+
+If enrollment is interrupted or the device is reset, confirm its identity
+and restore authentication on the device using the profile credential.
+The operator requires a fresh challenge before changing auth or Wi-Fi
+settings on an enrolled device. After a Wi-Fi write it starts a new session
+for the verification read.
+
 ### WiFi migration
 
 `spec.config.wifi` manages the device's client networks: `sta` (primary)

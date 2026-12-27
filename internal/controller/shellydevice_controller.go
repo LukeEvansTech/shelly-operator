@@ -103,6 +103,9 @@ func (r *ShellyDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
+	if err := r.trimLegacyStatus(ctx, &dev); err != nil {
+		return ctrl.Result{}, err
+	}
 	if dev.Spec.Paused {
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonPaused,
 			"reconciliation paused via spec.paused", nil, dev.Status.MatchedProfile)
@@ -532,7 +535,7 @@ func (r *ShellyDeviceReconciler) stampSysStatus(ctx context.Context, c *shelly.C
 	}
 	wantFW := ""
 	if st.AvailableUpdates.Stable != nil {
-		wantFW = st.AvailableUpdates.Stable.Version
+		wantFW = stableVersion(st.AvailableUpdates.Stable.Version)
 	}
 	read := sysRead{restartRequired: st.RestartRequired, availableFirmware: wantFW, fresh: true}
 	if dev.Status.AvailableFirmware == wantFW && dev.Status.RestartRequired == st.RestartRequired {

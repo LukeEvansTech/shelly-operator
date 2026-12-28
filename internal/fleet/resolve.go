@@ -64,7 +64,7 @@ func ResolvePassword(ctx context.Context, reader client.Reader, namespace string
 	if auth == nil || auth.PasswordSecretRef == nil || reader == nil {
 		return "", nil
 	}
-	return secretValue(ctx, reader, namespace, auth.PasswordSecretRef, "password")
+	return secretValue(ctx, reader, namespace, auth.PasswordSecretRef.Name, "password", auth.PasswordSecretRef.Key)
 }
 
 // WifiPasswords holds resolved WiFi network passwords ("" = none declared).
@@ -84,32 +84,36 @@ func ResolveWifiPasswords(ctx context.Context, reader client.Reader, namespace s
 	}
 	var err error
 	if wifi.Sta != nil && wifi.Sta.PassSecretRef != nil {
-		if out.Sta, err = secretValue(ctx, reader, namespace, wifi.Sta.PassSecretRef, "wifi sta password"); err != nil {
+		if out.Sta, err = secretValue(ctx, reader, namespace, wifi.Sta.PassSecretRef.Name, "wifi sta password", wifi.Sta.PassSecretRef.Key); err != nil {
 			return WifiPasswords{}, err
 		}
 	}
 	if wifi.Sta1 != nil && wifi.Sta1.PassSecretRef != nil {
-		if out.Sta1, err = secretValue(ctx, reader, namespace, wifi.Sta1.PassSecretRef, "wifi sta1 password"); err != nil {
+		if out.Sta1, err = secretValue(ctx, reader, namespace, wifi.Sta1.PassSecretRef.Name, "wifi sta1 password", wifi.Sta1.PassSecretRef.Key); err != nil {
 			return WifiPasswords{}, err
 		}
 	}
 	return out, nil
 }
 
-// secretValue reads one key from a Secret that carries the LabelCredential
-// label. what names the value in errors ("password", "wifi sta password",
-// ...). A missing Secret, a missing key and a Secret without the label share
-// one error text, which names everything the reference needs.
-func secretValue(ctx context.Context, reader client.Reader, namespace string, ref *shellyv1alpha1.SecretKeyRef, what string) (string, error) {
+// secretValue returns the first of keys that a Secret with the
+// LabelCredential label holds. what names the value in errors ("password",
+// "wifi sta password", ...). A missing Secret, a missing key and a Secret
+// without the label share one error text, which names everything the reference
+// needs, with the last of keys.
+func secretValue(ctx context.Context, reader client.Reader, namespace, name, what string, keys ...string) (string, error) {
 	var secret corev1.Secret
-	err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.Name}, &secret)
+	err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &secret)
 	if err != nil && !apierrors.IsNotFound(err) {
-		return "", fmt.Errorf("reading %s secret %s/%s: %w", what, namespace, ref.Name, err)
+		return "", fmt.Errorf("reading %s secret %s/%s: %w", what, namespace, name, err)
 	}
-	v, ok := secret.Data[ref.Key]
-	if err != nil || !ok || secret.Labels[LabelCredential] != "true" {
-		return "", fmt.Errorf("%s: no secret %s/%s with the label %s=true and the key %q",
-			what, namespace, ref.Name, LabelCredential, ref.Key)
+	if err == nil && secret.Labels[LabelCredential] == "true" {
+		for _, key := range keys {
+			if v, ok := secret.Data[key]; ok {
+				return string(v), nil
+			}
+		}
 	}
-	return string(v), nil
+	return "", fmt.Errorf("%s: no secret %s/%s with the label %s=true and the key %q",
+		what, namespace, name, LabelCredential, keys[len(keys)-1])
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -63,6 +64,18 @@ func ReadRegistry(ctx context.Context, reader client.Reader, namespace, registry
 		return nil, fmt.Errorf("reading registry %s/%s: %w", namespace, registryName, err)
 	}
 	return cm.Data, nil
+}
+
+// Has reports whether the device object called name has an entry. An empty
+// value or a JSON null is not an entry. One that cannot be parsed is an error.
+func (r Registry) Has(name string) (bool, error) {
+	if raw := strings.TrimSpace(r[name]); raw == "" || raw == "null" {
+		return false, nil
+	}
+	if _, err := r.Entry(name); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Entry parses the entry of the device object called name. A device without

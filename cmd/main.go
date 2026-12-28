@@ -105,6 +105,11 @@ func main() {
 		"ConfigMap holding per-device inventory metadata (name/room/type/note) keyed by lowercased MAC. Empty disables.")
 	flag.DurationVar(&reconcileInterval, "reconcile-interval", 5*time.Minute,
 		"Steady-state drift check interval per device (jittered).")
+	var devicePolicyName string
+	flag.StringVar(&devicePolicyName, "device-policy", string(fleet.PolicyApproved),
+		"What a device needs before the operator manages it: approved (spec.approval alone), "+
+			"registered (also an entry in --registry-configmap) or "+
+			"own-password (also a password stored under the device's object name).")
 	var deviceInventory bool
 	flag.BoolVar(&deviceInventory, "device-inventory", false,
 		"Read script and webhook counts on approved devices reporting auth enabled. Confirm list support before enabling.")
@@ -144,6 +149,16 @@ func main() {
 	if exporterConfigMap != "" && exporterDeviceUpdateInterval < time.Second {
 		setupLog.Error(nil, "--exporter-device-update-interval must be at least 1s",
 			"got", exporterDeviceUpdateInterval.String())
+		os.Exit(1)
+	}
+
+	devicePolicy, err := fleet.ParseDevicePolicy(devicePolicyName)
+	if err != nil {
+		setupLog.Error(err, "invalid --device-policy")
+		os.Exit(1)
+	}
+	if devicePolicy.NeedsRegistry() && registryName == "" {
+		setupLog.Error(nil, "--device-policy needs --registry-configmap", "devicePolicy", devicePolicy)
 		os.Exit(1)
 	}
 
@@ -263,6 +278,7 @@ func main() {
 		Reader:        mgr.GetAPIReader(),
 		NameMapName:   nameMapName,
 		RegistryName:  registryName,
+		DevicePolicy:  devicePolicy,
 		Interval:      reconcileInterval,
 		UpdateSpacing: firmwareUpdateSpacing,
 
@@ -278,6 +294,8 @@ func main() {
 			Reader:        mgr.GetAPIReader(),
 			Namespace:     deviceNamespace,
 			ConfigMapName: exporterConfigMap,
+			RegistryName:  registryName,
+			DevicePolicy:  devicePolicy,
 			Options: exporterfeed.Options{
 				ListenAddress:        ":8080",
 				DeviceUpdateInterval: int(exporterDeviceUpdateInterval.Seconds()),
@@ -297,6 +315,7 @@ func main() {
 			Namespace:    deviceNamespace,
 			NameMapName:  nameMapName,
 			RegistryName: registryName,
+			DevicePolicy: devicePolicy,
 			Addr:         dashboardAddr,
 			AllowedHosts: dashboard.ParseHosts(dashboardHosts),
 		}); err != nil {

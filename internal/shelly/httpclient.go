@@ -15,13 +15,18 @@ func WithSendCheck(ctx context.Context, check func(context.Context) error) conte
 }
 
 func doRequest(hc *http.Client, req *http.Request) (*http.Response, error) {
-	ctx := req.Context()
-	if check, ok := ctx.Value(sendCheckKey{}).(func(context.Context) error); ok {
-		if err := check(ctx); err != nil {
-			return nil, err
-		}
+	if err := CheckSend(req.Context()); err != nil {
+		return nil, err
 	}
 	return hc.Do(req)
+}
+
+// CheckSend runs the request check before a local enrollment commitment too.
+func CheckSend(ctx context.Context) error {
+	if check, ok := ctx.Value(sendCheckKey{}).(func(context.Context) error); ok {
+		return check(ctx)
+	}
+	return nil
 }
 
 // NewHTTPClient returns an HTTP client for requests to a device. It gives up

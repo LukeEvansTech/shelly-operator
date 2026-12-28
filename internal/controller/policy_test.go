@@ -197,7 +197,7 @@ func TestRegistryLabelChangeEndsRun(t *testing.T) {
 	createPasswordSecret(t, ns, strings.Repeat("s", 12))
 	createProfile(t, ns, shellyv1alpha1.ProfileConfig{})
 	managed := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "managed"},
+		Namespace: ns, Name: "managed",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelRoom: "lounge"}},
 			Priority: 10,
@@ -245,7 +245,7 @@ func TestEnrollmentPasswordFollowsPolicy(t *testing.T) {
 			createDevice(t, ns, mac, hostOf(srv.URL), true, false, "")
 			createRegistryCM(t, ns, map[string]string{name: `{}`})
 			secret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "device-admin", Labels: map[string]string{fleet.LabelCredential: "true"}},
+				Namespace: ns, Name: "device-admin", Labels: map[string]string{fleet.LabelCredential: "true"},
 				StringData: map[string]string{"password": shared},
 			}
 			if tc.hasOwn {

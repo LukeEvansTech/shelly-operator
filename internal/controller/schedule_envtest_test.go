@@ -675,7 +675,8 @@ func TestScheduleTooManyJobsIsReported(t *testing.T) {
 		InitialConfig: map[string]map[string]any{"sys": {"device": map[string]any{}}},
 		MaxSchedules:  documentedScheduleJobs,
 	}
-	declared := []shellyv1alpha1.ScheduleJobSpec{nightlyOnSpec()}
+	declared := make([]shellyv1alpha1.ScheduleJobSpec, 0, documentedScheduleJobs+1)
+	declared = append(declared, nightlyOnSpec())
 	for i := range documentedScheduleJobs {
 		job := deviceSwitchOnJob(fmt.Sprintf("0 %d 20 * * *", i))
 		fake.InitialSchedules = append(fake.InitialSchedules, job)

@@ -10,13 +10,6 @@ import (
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
 )
 
-// action kind constants (satisfies goconst lint rule).
-const (
-	actionCreate = "create"
-	actionDelete = "delete"
-	actionUpdate = "update"
-)
-
 // ---- helpers ---------------------------------------------------------------
 
 func jsonRaw(v any) *apiextensionsv1.JSON {

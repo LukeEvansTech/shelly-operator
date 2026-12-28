@@ -35,10 +35,17 @@ func specIsUpdateJob(spec shellyv1alpha1.ScheduleJobSpec) bool {
 // Shelly.GetConfig.
 const sectionSchedule = "schedule"
 
+// The kinds of scheduleAction.
+const (
+	actionCreate = "create"
+	actionUpdate = "update"
+	actionDelete = "delete"
+)
+
 // scheduleAction describes a single unit of convergence work the operator
 // must perform on a device schedule job.
 type scheduleAction struct {
-	kind string // "create", "delete", "update"
+	kind string // actionCreate, actionUpdate or actionDelete
 	id   int    // device-assigned id (for delete/update)
 	job  shelly.ScheduleJob
 	// spec is the declared job to write (create, and update of a job whose
@@ -195,7 +202,7 @@ func scheduleActions(section *shellyv1alpha1.ScheduleSection, deviceJobs []shell
 				wantEnable := enableOf(spec)
 				if dj.Enable != wantEnable {
 					actions = append(actions, scheduleAction{
-						kind: "update",
+						kind: actionUpdate,
 						id:   dj.ID,
 						job: shelly.ScheduleJob{
 							ID:       dj.ID,
@@ -231,7 +238,7 @@ func scheduleActions(section *shellyv1alpha1.ScheduleSection, deviceJobs []shell
 				}
 				matched[si], deviceMatched[di] = true, true
 				actions = append(actions, scheduleAction{
-					kind: "update",
+					kind: actionUpdate,
 					id:   dj.ID,
 					spec: spec,
 					finding: drift.Finding{
@@ -253,7 +260,7 @@ func scheduleActions(section *shellyv1alpha1.ScheduleSection, deviceJobs []shell
 			continue
 		}
 		actions = append(actions, scheduleAction{
-			kind: "create",
+			kind: actionCreate,
 			spec: spec,
 			finding: drift.Finding{
 				Section: sectionSchedule,
@@ -270,7 +277,7 @@ func scheduleActions(section *shellyv1alpha1.ScheduleSection, deviceJobs []shell
 			continue
 		}
 		actions = append(actions, scheduleAction{
-			kind: "delete",
+			kind: actionDelete,
 			id:   dj.ID,
 			job:  dj,
 			finding: drift.Finding{
@@ -334,7 +341,7 @@ func applySchedule(ctx context.Context, c *shelly.Client, profile *shellyv1alpha
 			}
 		}
 		switch a.kind {
-		case "create":
+		case actionCreate:
 			if _, err := c.CreateSchedule(ctx, job); err != nil {
 				if _, refused := errors.AsType[*shelly.RPCError](err); refused && held >= documentedScheduleJobs {
 					return fmt.Errorf("creating schedule job %q: the device already holds %d schedule jobs, declare fewer: %w",
@@ -343,11 +350,11 @@ func applySchedule(ctx context.Context, c *shelly.Client, profile *shellyv1alpha
 				return fmt.Errorf("creating schedule job %q: %w", job.Timespec, err)
 			}
 			held++
-		case "update":
+		case actionUpdate:
 			if err := c.UpdateSchedule(ctx, job); err != nil {
 				return fmt.Errorf("updating schedule job %d: %w", a.id, err)
 			}
-		case "delete":
+		case actionDelete:
 			if err := c.DeleteSchedule(ctx, a.id); err != nil {
 				return fmt.Errorf("deleting schedule job %d: %w", a.id, err)
 			}

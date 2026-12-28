@@ -80,6 +80,10 @@ type Device struct {
 	// (enable, timespec, calls). New copies it into the internal store.
 	InitialSchedules []map[string]any
 
+	// MaxSchedules makes Schedule.Create fail once the device holds this many
+	// jobs, as a real device does. Zero means no limit.
+	MaxSchedules int
+
 	// AvailableUpdates seeds Sys.GetStatus available_updates, e.g.
 	// {"stable": map[string]any{"version": "1.7.5"}}. nil means no
 	// updates available (renders as an empty object).
@@ -360,6 +364,10 @@ func (d *Device) handleScheduleCreate(w http.ResponseWriter, id int64, params js
 	var p map[string]any
 	if err := json.Unmarshal(params, &p); err != nil || p["timespec"] == nil || p["calls"] == nil {
 		writeJSON(w, rpcError(id, -103, "invalid Schedule.Create params"))
+		return
+	}
+	if d.MaxSchedules > 0 && len(d.schedules) >= d.MaxSchedules {
+		writeJSON(w, rpcError(id, -108, "schedule job limit reached"))
 		return
 	}
 	job := merge(nil, p)

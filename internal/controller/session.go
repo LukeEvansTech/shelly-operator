@@ -108,8 +108,9 @@ func (r *ShellyDeviceReconciler) readConfig(ctx context.Context, dev *shellyv1al
 }
 
 func (r *ShellyDeviceReconciler) configFailure(ctx context.Context, dev *shellyv1alpha1.ShellyDevice, c *shelly.Client, password, profile string, err error) (ctrl.Result, error) {
-	if errors.Is(err, fleet.ErrNotRegistered) {
-		// The registration check at the end of the run records the removal.
+	if errors.Is(err, fleet.ErrNotRegistered) || errors.Is(err, errEntryChanged) {
+		// The registration check at the end of the run records a removal and
+		// starts again after a change.
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	reason := shellyv1alpha1.ReasonConfigFetchFailed

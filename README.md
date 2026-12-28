@@ -115,6 +115,8 @@ a separate client with its own credentials. Verify per-device credential
 support and restart or reload it after inventory changes. Allow time for
 reconciliation, ConfigMap delivery and reload. If updates fail, consumers
 can keep an earlier list. Stop polling separately for immediate removal.
+If the devices, the registry or, with `own-password`, the profiles cannot be
+read, the feed publishes an empty list and retries until the read works.
 
 A device's own password is a key equal to its object name, in the Secret
 that the profile's `passwordSecretRef` names:

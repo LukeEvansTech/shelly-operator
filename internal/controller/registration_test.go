@@ -1,10 +1,15 @@
 package controller
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
@@ -79,5 +84,60 @@ func TestRegistryChangeAfterConfigStopsWrites(t *testing.T) {
 	reconcile(t, r, ns, name)
 	if sent.n.Load() != 2 || fake.AuthEnabled() || len(r.clients) != 0 {
 		t.Fatal("run continued after a change of registry entry")
+	}
+}
+
+type failingRegistry struct {
+	client.Reader
+	failed bool
+}
+
+func (r *failingRegistry) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.ConfigMap); ok && r.failed {
+		return errors.New("registry unavailable")
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// An update stopped by the registry check never reached the device, so the
+// attempt must not hold the device back as one that may be installing.
+func TestRegistryStopsFirmwareUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		remove bool // otherwise the registry read fails
+		reason string
+	}{
+		{"entry removed", true, shellyv1alpha1.ReasonNotRegistered},
+		{"registry read fails", false, shellyv1alpha1.ReasonConfigFetchFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ns, name := newNamespace(t), strings.Repeat("e", 12)
+			fake := pendingUpdateDevice(name, name)
+			srv := shellytest.New(fake)
+			defer srv.Close()
+			createDevice(t, ns, name, hostOf(srv.URL), true, false, "")
+			cm := createRegistryCM(t, ns, map[string]string{name: `{}`})
+			createUpdateProfile(t, ns, shellyv1alpha1.ModeEnforce, windowAround(-1*time.Hour, 1*time.Hour))
+			r, sent := newPolicyReconciler(fleet.PolicyRegistered)
+			reader := &failingRegistry{Reader: r.Reader}
+			r.Reader = reader
+			sent.after = func(n int32) {
+				if n != 4 { // the status read that reports the update
+					return
+				}
+				if tc.remove {
+					setRegistry(t, cm, map[string]string{"other": `{}`})
+				} else {
+					reader.failed = true
+				}
+			}
+			got := reconcile(t, r, ns, name)
+			if sent.n.Load() != 4 || updateCalls(fake) != 0 || inSyncReason(got) != tc.reason {
+				t.Fatalf("%d requests, %d update calls, reason %q", sent.n.Load(), updateCalls(fake), inSyncReason(got))
+			}
+			if a := got.Status.LastFirmwareUpdate; a == nil || !a.Refused {
+				t.Errorf("lastFirmwareUpdate = %+v, want an attempt recorded as refused", a)
+			}
+		})
 	}
 }

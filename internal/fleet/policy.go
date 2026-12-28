@@ -93,7 +93,7 @@ func ResolveDevicePassword(ctx context.Context, reader client.Reader, dev *shell
 		return "", err
 	}
 	if password == "" {
-		return "", fmt.Errorf("device password: secret %s/%s has an empty value for %s", dev.Namespace, ref.Name, dev.Name)
+		return "", fmt.Errorf("device password: secret %s/%s has an empty value under the selected key", dev.Namespace, ref.Name)
 	}
 	return password, nil
 }

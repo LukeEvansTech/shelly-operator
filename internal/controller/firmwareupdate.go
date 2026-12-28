@@ -97,8 +97,10 @@ func (r *ShellyDeviceReconciler) updateIfAvailable(
 	}
 	done := attempt.DeepCopy()
 	done.Error = callErr.Error()
-	// A registry check can stop the call before it leaves the controller.
-	done.Refused = shelly.IsRefusal(callErr) || errors.Is(callErr, fleet.ErrNotRegistered) || errors.Is(callErr, errEntryChanged)
+	// With a registry policy, a missing or changed entry and a failed check
+	// stop the call before it leaves the controller.
+	done.Refused = shelly.IsRefusal(callErr) || errors.Is(callErr, fleet.ErrNotRegistered) ||
+		(r.DevicePolicy.NeedsRegistry() && errors.Is(callErr, errApprovalRead))
 	if r.Recorder != nil {
 		msg := fmt.Sprintf("Shelly.Update to %s refused: %v", sys.availableFirmware, callErr)
 		if !done.Refused {

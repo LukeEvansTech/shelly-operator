@@ -675,8 +675,8 @@ func (r *overlappingReader) Get(ctx context.Context, key client.ObjectKey, obj c
 
 func TestRegistryDeletionDuringEarlierRead(t *testing.T) {
 	registry := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "registry", Namespace: testNamespace},
-		Data:       map[string]string{"device": `{"name":"Previous"}`},
+		Name: "registry", Namespace: testNamespace,
+		Data: map[string]string{"device": `{"name":"Previous"}`},
 	}
 	store := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(registry,
 		makeDevice("device", "device", "current", true, metav1.ConditionTrue, "")).Build()

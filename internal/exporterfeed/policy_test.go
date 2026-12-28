@@ -5,8 +5,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
@@ -18,8 +16,8 @@ func TestFeedFollowsDevicePolicy(t *testing.T) {
 	createFeedDevice(t, ns, listed, "first", true)
 	createFeedDevice(t, ns, other, "second", true)
 	registry := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "shelly-registry"},
-		Data:       map[string]string{listed: `{}`},
+		Namespace: ns, Name: "shelly-registry",
+		Data: map[string]string{listed: `{}`},
 	}
 	if err := k8sClient.Create(t.Context(), registry); err != nil {
 		t.Fatal(err)
@@ -53,8 +51,8 @@ func TestFeedKeepsUnregisteredConflicts(t *testing.T) {
 	createFeedDevice(t, ns, listed, "first", true)
 	createFeedDevice(t, ns, other, "first", true)
 	registry := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "shelly-registry"},
-		Data:       map[string]string{listed: `{}`},
+		Namespace: ns, Name: "shelly-registry",
+		Data: map[string]string{listed: `{}`},
 	}
 	if err := k8sClient.Create(t.Context(), registry); err != nil {
 		t.Fatal(err)
@@ -68,7 +66,7 @@ func TestFeedKeepsUnregisteredConflicts(t *testing.T) {
 
 func TestFeedRepeatsOnlyWhenPolicyNeedsRegistry(t *testing.T) {
 	ns := newNamespace(t)
-	device := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: "device"}}
+	device := ctrl.Request{Namespace: ns, Name: "device"}
 	for _, tc := range []struct {
 		name   string
 		policy fleet.DevicePolicy

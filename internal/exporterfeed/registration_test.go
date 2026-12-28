@@ -28,11 +28,11 @@ func TestFeedRequiresOwnKeyAndClearsOnReadFailure(t *testing.T) {
 	ns, name := newNamespace(t), strings.Repeat("e", 12)
 	createFeedDevice(t, ns, name, "first", true)
 	reg := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "registry"},
-		Data:       map[string]string{name: `{}`},
+		Namespace: ns, Name: "registry",
+		Data: map[string]string{name: `{}`},
 	}
 	profile := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "only"},
+		Namespace: ns, Name: "only",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Mode:     shellyv1alpha1.ModeObserve,
 			Selector: &metav1.LabelSelector{},
@@ -53,7 +53,7 @@ func TestFeedRequiresOwnKeyAndClearsOnReadFailure(t *testing.T) {
 	}
 	value := strings.Repeat("x", 12)
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "fixture", Labels: map[string]string{fleet.LabelCredential: "true"}},
+		Namespace: ns, Name: "fixture", Labels: map[string]string{fleet.LabelCredential: "true"},
 		StringData: map[string]string{name: value},
 	}
 	if err := k8sClient.Create(t.Context(), secret); err != nil {

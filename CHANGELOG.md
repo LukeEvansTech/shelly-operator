@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Device approval
+
+After the upgrade the operator manages a device only once `spec.approval`
+names its ID and address. Devices without one keep their configuration, but
+get no drift checks, enforcement or firmware updates, and leave the exporter
+feed. Follow [Upgrading to a version with device approval](README.md#upgrading-to-a-version-with-device-approval):
+CRDs first, then the approvals, then the operator. Upgrade the exporter to a
+version that checks `expectedDeviceID` before the operator.
+
 ### Upgrading profiles
 
 Before upgrading, label every Secret referenced by the following fields

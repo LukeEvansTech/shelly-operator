@@ -3,8 +3,8 @@ module github.com/LukeEvansTech/shelly-operator
 go 1.27.0
 
 require (
-	github.com/onsi/ginkgo/v2 v2.40.2
-	github.com/onsi/gomega v1.47.4
+	github.com/onsi/ginkgo/v2 v2.40.4
+	github.com/onsi/gomega v1.47.5
 	github.com/prometheus/client_golang v1.25.0
 	k8s.io/api v0.38.0
 	k8s.io/apiextensions-api v0.38.0

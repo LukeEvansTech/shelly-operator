@@ -25,10 +25,10 @@ implemented.
 ### Device approval
 
 The operator configures a device only after you approve it. Discovery
-records every device it finds, with the ID and address the device answered
-with, and leaves `spec.approval` unset. Until you set it, the `InSync`
-condition is Unknown/`PendingApproval`, the operator and the dashboard send
-the device no RPC calls, and no registry labels are stamped on it.
+records the reported ID and address and leaves `spec.approval` unset on new
+records. Until you approve a device, the controller and dashboard send it
+no management RPCs and the controller stamps no registry labels. Online, unpaused
+devices awaiting approval report `InSync` as Unknown/`PendingApproval`.
 
 To approve one device, copy `status.deviceID` and `status.address` into its
 spec, in your fleet repository or with a patch:
@@ -49,14 +49,16 @@ kubectl patch shellydevice 3c8a1fec8e3c -n <namespace> --type merge \
   -p '{"spec":{"approval":{"deviceID":"shellyplusplugs-3c8a1fec8e3c","address":"10.32.8.38"}}}'
 ```
 
-An approval holds for that ID at that address. When either one changes, the
-device goes back to `PendingApproval` until you update `spec.approval`, so
-give devices a fixed address (a DHCP reservation). An entry in the name map
-or the registry is not an approval. To withdraw one, remove `spec.approval`.
+An approval stays in the spec until you change or remove it. It applies
+only while the ID and address match and applies again automatically when
+the approved pair returns. To withdraw it, remove `spec.approval`.
+Use a fixed address (a DHCP reservation) to avoid interruptions. An entry
+in the name map or the registry does not grant approval. The operator can
+also require a registry entry: see [Device policy](#device-policy).
 
-Before it sends credentials or configuration, the operator asks the address
-for its MAC. If another device has taken the address, that device gets
-nothing.
+Before each management RPC, the operator checks that the address reports
+the approved ID and a MAC matching the object name. Use independent
+inventory records to verify that pair and reserve the address.
 
 To approve several devices at once, write the approvals to a file, check
 each line against the devices you own, and apply it:
@@ -64,7 +66,7 @@ each line against the devices you own, and apply it:
 ```sh
 kubectl get shellydevices -n <namespace> -o json | jq '{
   apiVersion: "v1", kind: "List",
-  items: [.items[] | select(.status.deviceID and .status.address) | {
+  items: [.items[] | select((.status.deviceID // "") != "" and (.status.address // "") != "") | {
     apiVersion, kind,
     metadata: {name: .metadata.name, namespace: .metadata.namespace},
     spec: {approval: {deviceID: .status.deviceID, address: .status.address}}
@@ -73,6 +75,90 @@ kubectl get shellydevices -n <namespace> -o json | jq '{
 
 kubectl apply --server-side --field-manager=device-approval -f approvals.json
 ```
+
+### Device policy
+
+`--device-policy` (`devicePolicy` in the chart) says what a device needs
+next to its approval before the operator manages it:
+
+| Value                | Registry entry | Device password                                      |
+| -------------------- | -------------- | ---------------------------------------------------- |
+| `approved` (default) | not needed     | the key that the profile names                       |
+| `registered`         | required       | the device's own key, else the key the profile names |
+| `own-password`       | required       | the device's own key only                            |
+
+Both non-default policies require a nonempty `--registry-configmap`
+(default `shelly-registry`). Use the new operator image before setting
+either policy. Each key is the device object name, derived from the MAC
+reported by the device, in lowercase without separators. Each value must
+decode as a registry object. Even `{}` counts. A missing ConfigMap or key,
+a blank value and JSON null count as absent.
+
+These policies check the entry before each profile Secret read and each
+management request, including retries. The dashboard verifies identity
+with a read-only probe before resolving a password. Discovery continues to
+probe addresses and maintain records under all three policies. Registry
+reads and device requests are separate operations. A change cannot recall
+a request already in progress.
+
+On reconciliation, a missing entry clears registry labels and the note,
+retires the session and gives `InSync` Unknown/`NotRegistered`. The device
+keeps its settings. The controller checks again on the next scheduled run
+or device event. If the entry returns, the original approval still applies
+when the ID and address match. To retire a device, withdraw approval too.
+After interrupted enrollment, follow [Device authentication](#device-authentication).
+
+The exporter feed checks the registry on inventory changes and schedules a
+refresh once a minute. With `own-password` it also checks for a usable
+device key. It writes only host and identity information. An exporter is
+a separate client with its own credentials. Verify per-device credential
+support and restart or reload it after inventory changes. Allow time for
+reconciliation, ConfigMap delivery and reload. If updates fail, consumers
+can keep an earlier list. Stop polling separately for immediate removal.
+If the devices, the registry or, with `own-password`, the profiles cannot be
+read, the feed publishes an empty list and retries until the read works.
+
+A device's own password is a key equal to its object name, in the Secret
+that the profile's `passwordSecretRef` names:
+
+```yaml
+stringData:
+  password: <shared password>
+  "3c8a1fec8e3c": <password of this device>
+```
+
+With `registered`, only an absent device key permits fallback. An empty
+selected key is an error. With `own-password`, every matched profile needs
+a password reference and every device needs its own nonempty key. Missing
+credentials produce Unknown/`CredentialsError` and stop reconciliation.
+Use distinct random values. The operator does not compare them for uniqueness.
+
+Changing the key changes the next login. It does not rotate an enabled
+password. When auth is off, an enforcing profile with `auth.enable: true`
+can set the selected password. To migrate one device at a time:
+
+1. Verify the running policy is `registered`. Check the entry, approval,
+   current protected login, and original profile selection. Save the old
+   credential and pin. Prepare other clients and restrict device access
+   **before** disabling auth. Stage the new value separately.
+2. Pin a selectorless enforce profile with only `auth.enable: false` and
+   the working `passwordSecretRef`. Wait for a current `InSync: True`,
+   the temporary profile and `AuthRequired: False` with reason `Disabled`.
+   A discovery observation alone does not confirm the change.
+3. Publish and verify the device key in the labelled Secret. Pin a
+   selectorless enforce profile with the same reference and only
+   `auth.enable: true`. Wait for auth on, current sync and a protected
+   read with the new password.
+4. Restore the exact original selection, including any previous pin.
+   Confirm it uses the same credential, check other clients and only then
+   lift restrictions. If the old login still works and the new one fails,
+   restore the previous Secret selection. Keep access restricted during
+   recovery and use [Device authentication](#device-authentication) if needed.
+
+Use `own-password` only after every managed device passes these checks.
+To return to the shared password, first select `registered` and repeat
+the procedure, removing each device key at step 3. Select `approved`
+only after verifying the shared logins.
 
 ### Accepting a firmware identity change
 
@@ -202,8 +288,27 @@ spec:
 
 A missing Secret, a missing key and a missing label all give the same
 message, and the device's `InSync` condition is Unknown/`CredentialsError`
-until the reference resolves. Label existing Secrets before you upgrade
-from a release that did not need the label.
+until the reference resolves.
+
+#### Before upgrading to a release that requires the label
+
+Start with every profile in each device namespace. A list of labelled
+Secrets alone cannot identify missing labels. Set `NAMESPACE` to the
+namespace to check and list the references without reading Secret values.
+
+```sh
+kubectl get shellyprofiles -n "${NAMESPACE:?Set NAMESPACE first}" -o json | jq -r '
+  .items[] as $p | $p.spec.config |
+  [.auth.passwordSecretRef, .wifi.sta.passSecretRef, .wifi.sta1.passSecretRef][] |
+  select(. != null) | [$p.metadata.namespace, $p.metadata.name, .name, .key] | @tsv'
+```
+
+For each row, confirm that the named Secret exists in that namespace,
+has the label `shelly.thirdimpact.io/credential=true` and includes the
+requested key in its data. Compare key names only. If a Secret is generated,
+update the target template and verify the resulting Secret before upgrading.
+A missing requirement in any of the three references stops configuration
+checks for devices using that profile.
 
 ### Device UI (LED ring, night mode, button)
 
@@ -267,11 +372,16 @@ external health probes before enabling this one.
 
 ## Install (Helm)
 
-The chart and image are published to GHCR on each release:
+The chart and image are published to GHCR on each release. Set
+`CHART_VERSION` to a published chart version without the leading `v`.
+This example switches the dashboard off explicitly across chart versions.
+To enable it, check which dashboard settings your chosen chart and image
+support.
 
 ```sh
 helm install shelly-operator oci://ghcr.io/lukeevanstech/charts/shelly-operator \
-  --version 0.1.0 \
+  --version "${CHART_VERSION:?Set CHART_VERSION to a released version}" \
+  --set dashboard.enabled=false \
   --namespace shelly-operator --create-namespace \
   --set 'discovery.cidrs={10.32.8.0/24}'
 ```
@@ -287,21 +397,22 @@ Key values (see `charts/shelly-operator/values.yaml` for the full list):
   online devices appear. As with dashboard reads, the feed waits for discovery
   to confirm the identity and labels. If online devices report different IDs
   at one host, that host stays out until the reports agree.
+- `devicePolicy`: whether a device also needs a registry entry and a password
+  of its own (default `approved`: neither). See [Device policy](#device-policy).
 - `dashboard.enabled` / `dashboard.bind`: the read-only dashboard
   (default off; `:8090` when on).
 
-Discovered devices start in `PendingApproval`: see
-[Device approval](#device-approval).
+See [Device approval](#device-approval) before enabling management.
 
 ### Upgrading to a version with device approval
 
-Devices from an earlier version have no `spec.approval`. After the upgrade
-they all show `PendingApproval`: drift checks, enforcement, and
-operator-started firmware updates and reboots stop until you approve them.
-Devices retain their current configuration and discovery continues.
-`shelly_device_in_sync` reads 0 and
-`shelly_device_in_sync_reason` carries `PendingApproval` in the meantime, so
-expect alerts on those series.
+Devices upgraded from a version without approval have no `spec.approval`.
+They keep their configuration. Until approval, the operator skips drift
+checks and enforcement and initiates no firmware updates or reboots.
+Paused devices report `Paused`. Other offline devices report `Offline`.
+For online, unpaused devices awaiting approval, `shelly_device_in_sync`
+reads 0 and `shelly_device_in_sync_reason` carries `PendingApproval`.
+Expect alerts on those series.
 
 If the feed is enabled, upgrade the exporter to a version that checks
 `expectedDeviceID` before upgrading the operator. Arrange for the exporter
@@ -316,9 +427,14 @@ Devices leave the inventory until approved.
    kubectl apply --server-side --force-conflicts -f charts/shelly-operator/crds/
    ```
 
-2. Upgrade the operator and wait for one discovery sweep, which fills in
+2. Upgrade the operator. Set `discovery.cidrs` (or `--discovery-cidrs`)
+   to cover the devices. With discovery disabled, waiting cannot populate
    `status.deviceID`.
-3. Approve the fleet with the commands under
+3. After a sweep, compare the recorded IDs and addresses with your inventory.
+   Check discovery logs for ambiguous replies and creation limits if records
+   are missing. Resolve discrepancies and leave devices with missing or
+   unverified identities out of the approval file.
+4. Review the file before applying it as described under
    [Device approval](#device-approval).
 
 ## Getting Started

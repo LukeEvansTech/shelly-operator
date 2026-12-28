@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
+	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
 )
 
@@ -95,7 +97,10 @@ func (r *ShellyDeviceReconciler) updateIfAvailable(
 	}
 	done := attempt.DeepCopy()
 	done.Error = callErr.Error()
-	done.Refused = shelly.IsRefusal(callErr)
+	// With a registry policy, a missing or changed entry and a failed check
+	// stop the call before it leaves the controller.
+	done.Refused = shelly.IsRefusal(callErr) || errors.Is(callErr, fleet.ErrNotRegistered) ||
+		(r.DevicePolicy.NeedsRegistry() && errors.Is(callErr, errApprovalRead))
 	if r.Recorder != nil {
 		msg := fmt.Sprintf("Shelly.Update to %s refused: %v", sys.availableFirmware, callErr)
 		if !done.Refused {
@@ -115,24 +120,26 @@ func (r *ShellyDeviceReconciler) updateIfAvailable(
 func (r *ShellyDeviceReconciler) recordUpdateAttempt(
 	ctx context.Context, dev *shellyv1alpha1.ShellyDevice, attempt *shellyv1alpha1.FirmwareUpdateAttempt,
 ) bool {
-	base := dev.DeepCopy()
-	dev.Status.LastFirmwareUpdate = attempt
-	if err := r.Status().Patch(ctx, dev, client.MergeFrom(base)); err == nil {
+	save := func(base *shellyv1alpha1.ShellyDevice) bool {
+		next := base.DeepCopy()
+		next.Status.LastFirmwareUpdate = attempt
+		patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+		if err := r.Status().Patch(ctx, next, patch); err != nil {
+			return false
+		}
+		*dev = *next
 		return true
 	}
-	var fresh shellyv1alpha1.ShellyDevice
-	if err := r.Get(ctx, client.ObjectKeyFromObject(dev), &fresh); err == nil {
-		freshBase := fresh.DeepCopy()
-		fresh.Status.LastFirmwareUpdate = attempt
-		if err := r.Status().Patch(ctx, &fresh, client.MergeFrom(freshBase)); err == nil {
-			return true
-		}
+	if save(dev) {
+		return true
+	}
+	if fresh, err := r.currentDevice(ctx, dev); err == nil && save(fresh) {
+		return true
 	}
 	if r.Recorder != nil {
 		r.Recorder.Event(dev, corev1.EventTypeWarning, "FirmwareUpdateNotRecorded",
 			"could not persist status.lastFirmwareUpdate")
 	}
-	dev.Status.LastFirmwareUpdate = base.Status.LastFirmwareUpdate
 	return false
 }
 

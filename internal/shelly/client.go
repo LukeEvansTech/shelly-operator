@@ -238,7 +238,7 @@ func (c *Client) send(ctx context.Context, payload []byte, secretWrite bool) (*h
 	if authHeader != "" {
 		req.Header.Set("Authorization", authHeader)
 	}
-	resp, err := c.hc.Do(req)
+	resp, err := doRequest(c.hc, req)
 	if err != nil {
 		c.invalid.Store(true)
 		return nil, err

@@ -17,11 +17,18 @@ import (
 )
 
 // countingTransport counts every HTTP request the reconciler sends.
-type countingTransport struct{ n atomic.Int32 }
+type countingTransport struct {
+	n     atomic.Int32
+	after func(int32)
+}
 
 func (c *countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	c.n.Add(1)
-	return http.DefaultTransport.RoundTrip(req)
+	n := c.n.Add(1)
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err == nil && c.after != nil {
+		c.after(n)
+	}
+	return resp, err
 }
 
 func inSyncReason(dev *shellyv1alpha1.ShellyDevice) string {
@@ -197,10 +204,9 @@ func (c movingClient) Get(
 	return c.Client.Status().Update(ctx, moved)
 }
 
-// The reconcile's own patches refresh the device object. A cycle that began
-// on the approved address must stay on it, through the config read, the auth
-// probe and the recheck.
-func TestReconcileStaysOnApprovedAddress(t *testing.T) {
+// Keeping the original address is insufficient. Once discovery records
+// a move, neither endpoint belongs to this cycle.
+func TestReconcileStopsOnRecordedMove(t *testing.T) {
 	ns := newNamespace(t)
 	const mac, name = "AABBCCDDEEA3", "aabbccddeea3"
 	fake := &shellytest.Device{ID: "appr3", MAC: mac, Gen: 2, InitialConfig: map[string]map[string]any{
@@ -208,16 +214,12 @@ func TestReconcileStaysOnApprovedAddress(t *testing.T) {
 	}}
 	srv := shellytest.New(fake)
 	defer srv.Close()
-	var otherRequests atomic.Int32
-	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		otherRequests.Add(1)
-		w.WriteHeader(http.StatusNotFound)
-	}))
+	other := httptest.NewServer(http.NotFoundHandler())
 	defer other.Close()
 
 	createDevice(t, ns, mac, hostOf(srv.URL), true, false, "")
 	createPasswordSecret(t, ns, strings.Repeat("x", 12))
-	// The registry stamp is the first patch that refreshes the object.
+	// The registry stamp conflicts with the discovery update.
 	createRegistryCM(t, ns, map[string]string{name: `{"room":"lounge"}`})
 	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
 		System: &shellyv1alpha1.SystemSection{EcoMode: new(true)},
@@ -229,17 +231,123 @@ func TestReconcileStaysOnApprovedAddress(t *testing.T) {
 
 	r := newRegistryReconciler()
 	r.Client = movingClient{Client: k8sClient, address: hostOf(other.URL)}
+	sent := &countingTransport{}
+	r.HTTP = &http.Client{Transport: sent}
 	got := reconcile(t, r, ns, name)
 
-	if n := otherRequests.Load(); n != 0 {
-		t.Errorf("sent %d requests to an address nobody approved", n)
+	if sent.n.Load() != 0 || fake.AuthEnabled() {
+		t.Error("sent a request after the device moved")
 	}
-	if !fake.AuthEnabled() {
-		t.Error("the approved address should have been configured")
+	if got.Status.Address != hostOf(other.URL) || got.Labels[shellyv1alpha1.LabelRoom] != "" || inSyncReason(got) != "" {
+		t.Error("expected the discovery update alone")
 	}
-	c := meta.FindStatusCondition(got.Status.Conditions, shellyv1alpha1.ConditionInSync)
-	if c == nil || c.Status != metav1.ConditionTrue {
-		t.Errorf("condition = %+v, want True", c)
+}
+
+func TestMoveWithoutRegistryPatch(t *testing.T) {
+	ns := newNamespace(t)
+	fake := &shellytest.Device{ID: "fixture", MAC: "fixture", Gen: 2}
+	srv := shellytest.New(fake)
+	defer srv.Close()
+	other := httptest.NewServer(http.NotFoundHandler())
+	defer other.Close()
+	dev := createDevice(t, ns, fake.MAC, hostOf(srv.URL), true, false, "")
+	createProfile(t, ns, shellyv1alpha1.ProfileConfig{})
+	r, _ := newReconciler()
+	r.Client = movingClient{Client: k8sClient, address: hostOf(other.URL)}
+	sent := &countingTransport{}
+	r.HTTP = &http.Client{Transport: sent}
+	got := reconcile(t, r, ns, dev.Name)
+	if sent.n.Load() != 0 || got.Status.Address != hostOf(other.URL) || inSyncReason(got) != "" {
+		t.Error("expected the cycle to stop before the first probe or status write")
+	}
+}
+
+func TestApprovalWithdrawnDuringRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after int32
+		calls int
+	}{
+		{"identity probe", 1, 0},
+		{"auth challenge", 2, 0},
+		{"system status", 6, 2}, // probe and POST for the challenge, config and status
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ns := newNamespace(t)
+			fake := &shellytest.Device{ID: "fixture", MAC: "fixture", Gen: 2, Password: strings.Repeat("p", 12), RestartRequired: true}
+			srv := shellytest.New(fake)
+			defer srv.Close()
+			dev := createDevice(t, ns, fake.MAC, hostOf(srv.URL), true, false, "")
+			createRegistryCM(t, ns, map[string]string{dev.Name: `{"room":"lounge"}`})
+			createPasswordSecret(t, ns, fake.Password)
+			createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
+				Auth: &shellyv1alpha1.AuthSection{
+					Enable:            new(false),
+					PasswordSecretRef: &shellyv1alpha1.SecretKeyRef{Name: "device-admin", Key: "password"},
+				},
+			})
+			sent := &countingTransport{after: func(n int32) {
+				if n == tc.after {
+					if err := k8sClient.Get(t.Context(), client.ObjectKeyFromObject(dev), dev); err != nil {
+						t.Fatal(err)
+					}
+					dev.Spec.Approval = nil
+					if err := k8sClient.Update(t.Context(), dev); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}}
+			r := newRegistryReconciler()
+			r.HTTP = &http.Client{Transport: sent}
+			got := reconcile(t, r, ns, dev.Name)
+			if got.Spec.Approval != nil || sent.n.Load() != tc.after || len(fake.RecordedCalls()) != tc.calls {
+				t.Fatalf("expected to stop after request %d, sent %d", tc.after, sent.n.Load())
+			}
+			if got.ResourceVersion != dev.ResourceVersion || got.Status.RestartRequired || len(r.clients) != 0 {
+				t.Error("expected no further writes or cached session")
+			}
+		})
+	}
+}
+
+func TestStatusRetriesRespectReapproval(t *testing.T) {
+	ctx := t.Context()
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	start := createDevice(t, newNamespace(t), "fixture", hostOf(srv.URL), true, false, "")
+	current := start.DeepCopy()
+	current.Spec.Approval = nil
+	if err := k8sClient.Update(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	// Even approval of the same pair starts a new generation.
+	current.Spec.Approval = start.Spec.Approval
+	if err := k8sClient.Update(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := newReconciler()
+	attempt := &shellyv1alpha1.FirmwareUpdateAttempt{Time: metav1.Now(), Target: "next"}
+	if r.recordUpdateAttempt(ctx, start, attempt) {
+		t.Error("recorded a firmware attempt from an earlier approval")
+	}
+	if err := r.saveAuthChange(ctx, start, true); err == nil {
+		t.Error("recorded an auth change from an earlier approval")
+	}
+	var got shellyv1alpha1.ShellyDevice
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(start), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ResourceVersion != current.ResourceVersion {
+		t.Error("status changed after reapproval")
+	}
+
+	// A concurrent observation under the same approval still permits a retry.
+	current.Status.DeviceName = "updated"
+	if err := k8sClient.Status().Update(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if !r.recordUpdateAttempt(ctx, &got, attempt) || got.Status.DeviceName != current.Status.DeviceName || got.Status.LastFirmwareUpdate == nil {
+		t.Error("expected the retry to retain the observation and refresh the working copy")
 	}
 }
 

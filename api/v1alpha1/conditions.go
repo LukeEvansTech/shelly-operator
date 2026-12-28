@@ -17,7 +17,11 @@ const (
 	// ReasonPendingApproval: spec.approval is unset, or does not equal the
 	// device's current status.deviceID and status.address. The operator
 	// sends the device nothing until a user approves it.
-	ReasonPendingApproval   = "PendingApproval"
+	ReasonPendingApproval = "PendingApproval"
+	// ReasonNotRegistered: --device-policy needs an entry in the registry
+	// ConfigMap and the device has none, for example because it was removed.
+	// The operator sends the device nothing until it has one.
+	ReasonNotRegistered     = "NotRegistered"
 	ReasonConfigFetchFailed = "ConfigFetchFailed"
 	// ReasonAuthRequired: the device requires digest auth credentials the
 	// controller does not have yet (configure
@@ -27,7 +31,7 @@ const (
 	// apply failed; earlier sections may have been applied.
 	ReasonApplyFailed = "ApplyFailed"
 	// ReasonCredentialsError: the profile references a password Secret
-	// that cannot be read (missing Secret/key or API error).
+	// that cannot be resolved (missing Secret, credential label or key, or API error).
 	ReasonCredentialsError = "CredentialsError"
 	// ReasonNotConverging: enforcement wrote the drifted sections but the
 	// device still reports the same drift; writes are paused for these

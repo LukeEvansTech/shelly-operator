@@ -25,6 +25,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
+	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
 )
 
 //go:embed templates/*.html
@@ -44,6 +45,8 @@ type Server struct {
 	Namespace    string
 	NameMapName  string
 	RegistryName string
+	// DevicePolicy is that of the device controller.
+	DevicePolicy fleet.DevicePolicy
 	Addr         string // listen address, e.g. ":8090"
 	// AllowedHosts are the host names the dashboard answers to, next to
 	// loopback. Empty turns the check off.

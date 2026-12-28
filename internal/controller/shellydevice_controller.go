@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -52,9 +53,8 @@ type ShellyDeviceReconciler struct {
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
 
-	// Reader reads the name-map ConfigMap. Wired to mgr.GetAPIReader() so
-	// the manager's cache doesn't start informers for every ConfigMap in
-	// the cluster just for one object.
+	// Reader uses mgr.GetAPIReader() for current device approvals and
+	// for ConfigMaps and Secrets that need no informers.
 	Reader client.Reader
 
 	// HTTP overrides the device RPC client (nil = shelly default, 10s).
@@ -72,6 +72,10 @@ type ShellyDeviceReconciler struct {
 	// per-device inventory metadata (name, room, type, note) keyed by
 	// lowercased MAC. "" disables the registry.
 	RegistryName string
+
+	// DevicePolicy says whether a device also needs a registry entry and a
+	// password of its own. "" is fleet.PolicyApproved, which needs neither.
+	DevicePolicy fleet.DevicePolicy
 
 	// Interval is the steady-state requeue (jittered, +/-10%); default 5m.
 	Interval time.Duration
@@ -139,7 +143,22 @@ func (r *ShellyDeviceReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 // reconcileDevice works on this run's copy. Patches can refresh it while
 // Reconcile tracks the deadline for the original UID.
-func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shellyv1alpha1.ShellyDevice, key deviceKey) (ctrl.Result, error) {
+func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shellyv1alpha1.ShellyDevice, key deviceKey) (result ctrl.Result, runErr error) {
+	var gate registration
+	if r.DevicePolicy.NeedsRegistry() {
+		if !dev.DeletionTimestamp.IsZero() {
+			return ctrl.Result{}, nil
+		}
+		if err := gate.load(ctx, r, &dev); err != nil {
+			return r.finishUnregistered(ctx, &dev, err)
+		}
+		// Also catch a removal during the last request or a best-effort read.
+		defer func() {
+			if runErr == nil {
+				result, runErr = gate.finish(ctx, r, &dev, result)
+			}
+		}()
+	}
 	if dev.Spec.Paused {
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonPaused,
 			"reconciliation paused via spec.paused", nil, dev.Status.MatchedProfile)
@@ -156,9 +175,6 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonPendingApproval,
 			msg, nil, dev.Status.MatchedProfile)
 	}
-	// Every patch below refreshes dev from the API server, where discovery
-	// may have recorded a new address. Keep to the approved one all cycle.
-	addr, deviceID, hadAuth := key.addr, dev.Spec.Approval.DeviceID, shellyv1alpha1.AuthRequired(&dev.Status)
 	// An update the operator started is still installing: send the device
 	// nothing -- no config write, no reboot -- until it settles.
 	if inFlight, wait := updateInFlight(&dev, time.Now()); inFlight {
@@ -175,7 +191,24 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 	if err := r.List(ctx, &profiles, client.InNamespace(dev.Namespace)); err != nil {
 		return ctrl.Result{}, err
 	}
+	// Bind this run to the original approval, even if a patch refreshes dev.
+	start := dev.DeepCopy()
 	profile, warns := drift.MatchProfile(&dev, profiles.Items)
+	if r.DevicePolicy.NeedsRegistry() {
+		// Restore labels even when the old labels select nothing or a
+		// profile whose credentials cannot be resolved.
+		if err := r.stampEntry(ctx, &dev, gate.entry); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
+			return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
+				err.Error(), nil, dev.Status.MatchedProfile)
+		}
+		match, _ := drift.MatchProfile(&dev, profiles.Items)
+		if !sameApproval(start, &dev) || match != profile {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+	}
 	if profile == nil {
 		reason, msg := shellyv1alpha1.ReasonNoProfile, "no ShellyProfile matches this device"
 		if dev.Spec.ProfileRef != "" {
@@ -188,13 +221,18 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, reason, msg, nil, "")
 	}
 
-	password, credErr := fleet.ResolvePassword(ctx, r.Reader, dev.Namespace, profile.Spec.Config.Auth)
+	check := r.sendCheck(start, &gate)
+	secrets := r.Reader
+	if r.DevicePolicy.NeedsRegistry() {
+		secrets = checkedReader{Reader: r.Reader, check: check}
+	}
+	password, credErr := fleet.ResolveDevicePassword(ctx, secrets, &dev, profile.Spec.Config.Auth, r.DevicePolicy)
 	if credErr != nil {
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonCredentialsError,
 			credErr.Error(), nil, profile.Name)
 	}
 
-	wifiPw, wifiErr := fleet.ResolveWifiPasswords(ctx, r.Reader, dev.Namespace, profile.Spec.Config.Wifi)
+	wifiPw, wifiErr := fleet.ResolveWifiPasswords(ctx, secrets, dev.Namespace, profile.Spec.Config.Wifi)
 	if wifiErr != nil {
 		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonCredentialsError,
 			wifiErr.Error(), nil, profile.Name)
@@ -207,18 +245,34 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 	}
 	warns = appendProfileWarnings(profile, desiredName, warns)
 
-	// Stamp registry metadata (room/appliance labels, note annotation) before
-	// the drift check so the object is always current regardless of profile state.
-	if err := r.stampRegistry(ctx, &dev); err != nil {
-		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
-			err.Error(), nil, profile.Name)
+	if !r.DevicePolicy.NeedsRegistry() {
+		if err := r.stampRegistry(ctx, &dev); err != nil {
+			if apierrors.IsConflict(err) {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
+			return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
+				err.Error(), nil, profile.Name)
+		}
+		if !sameApproval(start, &dev) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
 	}
 
-	c := r.deviceClient(key, deviceID, password)
-	defer r.retireInvalid(ctx, key, deviceID, c)
-	actual, err := r.readConfig(ctx, &dev, c, hadAuth)
+	ctx = shelly.WithSendCheck(ctx, check)
+	return r.reconcileProfile(ctx, &dev, start, key, profile, password, wifiPw, desiredName, warns, inventoryStart)
+}
+
+func (r *ShellyDeviceReconciler) reconcileProfile(
+	ctx context.Context, dev, start *shellyv1alpha1.ShellyDevice, key deviceKey,
+	profile *shellyv1alpha1.ShellyProfile, password string, wifiPw fleet.WifiPasswords,
+	desiredName string, warns []string, inventoryStart inventoryTarget,
+) (ctrl.Result, error) {
+	c := r.deviceClient(key, start.Spec.Approval.DeviceID, password)
+	defer r.retireInvalid(ctx, start, c)
+	hadAuth := shellyv1alpha1.AuthRequired(&start.Status)
+	actual, err := r.readConfig(ctx, dev, c, hadAuth)
 	if err != nil {
-		return r.configFailure(ctx, &dev, c, password, profile.Name, err)
+		return r.configFailure(ctx, dev, c, password, profile.Name, err)
 	}
 	hadAuth = c.RequiresAuth()
 
@@ -226,31 +280,31 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 	// (and nonce) we already hold. The discovery sweeper cannot do this:
 	// Sys.GetStatus goes through POST /rpc and it has no credentials, so on
 	// an auth-enabled device its read could only 401.
-	sys := r.stampSysStatus(ctx, c, &dev)
+	sys := r.stampSysStatus(ctx, c, dev)
 
 	// Firmware first, independent of config convergence: a device whose
 	// config will not converge (NotConverging damping returns early below)
 	// still gets its update, and that update may be the fix. Once a request
 	// is out, send nothing else this cycle -- the device may be flashing.
-	if r.updateIfAvailable(ctx, c, &dev, profile, sys) {
+	if r.updateIfAvailable(ctx, c, dev, profile, sys) {
 		return ctrl.Result{RequeueAfter: updateSettle}, nil
 	}
 
 	desired := drift.Render(profile.Spec.Config, desiredName, actual)
 	findings, err := drift.Diff(desired, actual)
 	if err != nil {
-		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
+		return r.finish(ctx, dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
 			fmt.Sprintf("parsing device config: %v", err), nil, profile.Name)
 	}
 	findings = appendAuthFinding(profile, findings, hadAuth)
 	findings, err = appendFirmwareFindings(ctx, c, profile, findings)
 	if err != nil {
-		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
+		return r.finish(ctx, dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
 			fmt.Sprintf("fetching schedule jobs: %v", err), nil, profile.Name)
 	}
 	findings, err = appendScheduleFindings(ctx, c, profile, findings)
 	if err != nil {
-		return r.finish(ctx, &dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
+		return r.finish(ctx, dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonConfigFetchFailed,
 			fmt.Sprintf("fetching schedule jobs for schedule section: %v", err), nil, profile.Name)
 	}
 
@@ -258,7 +312,7 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 		var enforceResult ctrl.Result
 		var enforceErr error
 		var done bool
-		findings, enforceResult, enforceErr, done = r.runEnforce(ctx, c, &dev, addr, hadAuth, profile, desired, desiredName, password, wifiPw, findings, warns)
+		findings, enforceResult, enforceErr, done = r.runEnforce(ctx, c, dev, key.addr, hadAuth, profile, desired, desiredName, password, wifiPw, findings, warns)
 		if done {
 			return enforceResult, enforceErr
 		}
@@ -267,15 +321,15 @@ func (r *ShellyDeviceReconciler) reconcileDevice(ctx context.Context, dev shelly
 	// A reboot attempt ends device communication for this cycle. Give it
 	// priority over optional reads, including when the reply is uncertain.
 	var counts inventoryCounts
-	if !r.rebootIfRequested(ctx, c, &dev, profile, sys.restartRequired, sys.fresh) {
-		counts = readInventory(ctx, c, inventoryStart, r.inventoryTarget(&dev))
+	if !r.rebootIfRequested(ctx, c, dev, profile, sys.restartRequired, sys.fresh) {
+		counts = readInventory(ctx, c, inventoryStart, r.inventoryTarget(dev))
 	}
 
 	if len(findings) == 0 {
-		return r.finishWithInventory(ctx, &dev, counts, metav1.ConditionTrue, shellyv1alpha1.ReasonInSync,
+		return r.finishWithInventory(ctx, dev, counts, metav1.ConditionTrue, shellyv1alpha1.ReasonInSync,
 			withWarnings(fmt.Sprintf("configuration matches profile %s", profile.Name), warns), nil, profile.Name)
 	}
-	return r.finishWithInventory(ctx, &dev, counts, metav1.ConditionFalse, shellyv1alpha1.ReasonDrifted,
+	return r.finishWithInventory(ctx, dev, counts, metav1.ConditionFalse, shellyv1alpha1.ReasonDrifted,
 		withWarnings(drift.Summarize(findings), warns), findings, profile.Name)
 }
 
@@ -344,9 +398,10 @@ func (r *ShellyDeviceReconciler) runEnforce(
 	findings, applied, applyErr = r.enforceAndRecheck(ctx, c, dev, profile, desired, desiredName, password, wifiPw, findings, hadAuth)
 	if applyErr != nil {
 		if _, ok := errors.AsType[*recheckError](applyErr); ok {
-			// A recheck failure right after a wifi write is the expected
-			// migration outcome (the device moved networks), not an error.
-			if slices.Contains(applied, sectionWifi) {
+			// A transport failure can follow a network move. If we received
+			// a reply, preserve any validation or device error instead.
+			_, transportFailure := errors.AsType[*url.Error](applyErr)
+			if transportFailure && !errors.Is(applyErr, errApprovalRead) && slices.Contains(applied, sectionWifi) {
 				res, err := r.finish(ctx, dev, metav1.ConditionUnknown, shellyv1alpha1.ReasonWifiApplied,
 					withWarnings(fmt.Sprintf("wifi configuration applied; device no longer reachable at %s -- it may have moved networks; discovery will update the address when it reappears (ensure --discovery-cidrs covers the new subnet), then approve the new address", addr), warns), nil, profile.Name)
 				return findings, res, err, true
@@ -539,7 +594,7 @@ func (r *ShellyDeviceReconciler) dropClient(c *shelly.Client) {
 
 // Includes best-effort status calls and the post-write recheck. Re-read
 // before changing online state and let concurrent discovery updates win.
-func (r *ShellyDeviceReconciler) retireInvalid(ctx context.Context, key deviceKey, id string, c *shelly.Client) {
+func (r *ShellyDeviceReconciler) retireInvalid(ctx context.Context, start *shellyv1alpha1.ShellyDevice, c *shelly.Client) {
 	if !c.Invalid() {
 		return
 	}
@@ -547,23 +602,15 @@ func (r *ShellyDeviceReconciler) retireInvalid(ctx context.Context, key deviceKe
 	if !c.IdentityChanged() {
 		return
 	}
-	var current shellyv1alpha1.ShellyDevice
-	reader := r.Reader
-	if reader == nil {
-		reader = r.Client
-	}
-	if err := reader.Get(ctx, key.object, &current); err != nil {
-		if !apierrors.IsNotFound(err) {
+	current, err := r.currentDevice(ctx, start)
+	if err != nil {
+		if !apierrors.IsNotFound(err) && !errors.Is(err, fleet.ErrOtherDevice) {
 			logf.FromContext(ctx).Error(err, "Reading device after identity change")
 		}
 		return
 	}
-	if current.UID != key.uid || current.Status.Address != key.addr ||
-		current.Status.DeviceID != id || !current.Status.Online {
-		return
-	}
 	current.Status.Online = false
-	if err := r.Status().Update(ctx, &current); err != nil && !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
+	if err := r.Status().Update(ctx, current); err != nil && !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
 		logf.FromContext(ctx).Error(err, "Recording changed device identity")
 	}
 }
@@ -619,7 +666,7 @@ func (r *ShellyDeviceReconciler) stampSysStatus(ctx context.Context, c *shelly.C
 	base := dev.DeepCopy()
 	dev.Status.AvailableFirmware = wantFW
 	dev.Status.RestartRequired = st.RestartRequired
-	if err := r.Status().Patch(ctx, dev, client.MergeFrom(base)); err != nil {
+	if err := r.Status().Patch(ctx, dev, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		// Best-effort: keep the object consistent and retry next reconcile.
 		dev.Status.AvailableFirmware = base.Status.AvailableFirmware
 		dev.Status.RestartRequired = base.Status.RestartRequired
@@ -692,7 +739,7 @@ func (r *ShellyDeviceReconciler) rebootIfRequested(
 	}
 	base := dev.DeepCopy()
 	dev.Status.RestartRequired = false
-	if err := r.Status().Patch(ctx, dev, client.MergeFrom(base)); err != nil {
+	if err := r.Status().Patch(ctx, dev, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		dev.Status.RestartRequired = base.Status.RestartRequired
 	}
 	return true
@@ -717,15 +764,18 @@ func authEnableOf(p *shellyv1alpha1.ShellyProfile) *bool {
 // stampRegistry reads the registry ConfigMap entry for dev and ensures the
 // device object carries the matching room/appliance labels and note
 // annotation. It merges carefully -- never clobbering discovery's model/app
-// labels or any other pre-existing labels. It only calls Update when
-// something actually changed, and tolerates conflict errors gracefully
-// (the next reconcile will retry).
+// labels or any other pre-existing labels. A conflict ends this cycle
+// so the next reconcile can start from the new record.
 func (r *ShellyDeviceReconciler) stampRegistry(ctx context.Context, dev *shellyv1alpha1.ShellyDevice) error {
 	entry, err := fleet.ResolveRegistry(ctx, r.Reader, dev, r.RegistryName)
 	if err != nil {
 		return fmt.Errorf("reading registry: %w", err)
 	}
 
+	return r.stampEntry(ctx, dev, entry)
+}
+
+func (r *ShellyDeviceReconciler) stampEntry(ctx context.Context, dev *shellyv1alpha1.ShellyDevice, entry fleet.RegistryEntry) error {
 	want := map[string]string{}
 	if entry.Room != "" {
 		want[shellyv1alpha1.LabelRoom] = fleet.SanitizeLabel(entry.Room)
@@ -814,12 +864,7 @@ func (r *ShellyDeviceReconciler) stampRegistry(ctx context.Context, dev *shellyv
 		delete(dev.Annotations, shellyv1alpha1.AnnotationNote)
 	}
 
-	if err := r.Patch(ctx, dev, client.MergeFrom(base)); err != nil {
-		if apierrors.IsConflict(err) {
-			// Stale resourceVersion: another writer changed the object. Our
-			// update will land on the next reconcile.
-			return nil
-		}
+	if err := r.Patch(ctx, dev, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
 		return fmt.Errorf("stamping registry labels: %w", err)
 	}
 	return nil
@@ -881,7 +926,11 @@ func (r *ShellyDeviceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&shellyv1alpha1.ShellyDevice{}, builder.WithPredicates(devChanged)).
 		Watches(&shellyv1alpha1.ShellyProfile{}, handler.EnqueueRequestsFromMapFunc(mapAll)).
-		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: 4, ReconciliationTimeout: reconcileTimeout}).
+		WithOptions(deviceControllerOptions()).
 		Named("shellydevice").
 		Complete(r)
+}
+
+func deviceControllerOptions() ctrlcontroller.Options {
+	return ctrlcontroller.Options{MaxConcurrentReconciles: 4, ReconciliationTimeout: reconcileTimeout}
 }

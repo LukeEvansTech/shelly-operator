@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
+	"github.com/LukeEvansTech/shelly-operator/internal/discovery"
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly/shellytest"
 )
 
@@ -381,5 +382,38 @@ func TestReplacementAtApprovedAddressGetsNothing(t *testing.T) {
 	}
 	if other.AuthEnabled() {
 		t.Error("the replacement got the profile's password")
+	}
+}
+
+// An upgrade can approve devices ahead of the operator that records their ID.
+// The first sweep then completes the match without another step.
+func TestApprovalSetBeforeTheIDIsRecorded(t *testing.T) {
+	ctx := t.Context()
+	ns := newNamespace(t)
+	const mac = "AABBCCDDEEA7"
+	srv := shellytest.New(&shellytest.Device{ID: "fixture", MAC: mac, Gen: 2, Model: "SNPL-00112UK", App: "PlusPlugUK"})
+	defer srv.Close()
+	addr := hostOf(srv.URL)
+	dev := createDevice(t, ns, mac, addr, true, false, "")
+	createProfile(t, ns, shellyv1alpha1.ProfileConfig{})
+	dev.Spec.Approval = &shellyv1alpha1.DeviceApproval{DeviceID: "fixture", Address: addr}
+	if err := k8sClient.Update(ctx, dev); err != nil {
+		t.Fatal(err)
+	}
+	dev.Status.DeviceID = "" // as an operator without this field leaves it
+	if err := k8sClient.Status().Update(ctx, dev); err != nil {
+		t.Fatal(err)
+	}
+
+	r, _ := newReconciler()
+	if got := reconcile(t, r, ns, dev.Name); inSyncReason(got) != shellyv1alpha1.ReasonPendingApproval {
+		t.Fatalf("before the sweep: reason = %q, want %q", inSyncReason(got), shellyv1alpha1.ReasonPendingApproval)
+	}
+	s := &discovery.Sweeper{Client: k8sClient, Namespace: ns, ExtraHosts: []string{addr}}
+	if err := s.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reconcile(t, r, ns, dev.Name); inSyncReason(got) != shellyv1alpha1.ReasonInSync {
+		t.Errorf("after the sweep: reason = %q, want %q", inSyncReason(got), shellyv1alpha1.ReasonInSync)
 	}
 }

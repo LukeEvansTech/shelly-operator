@@ -10,13 +10,6 @@ import (
 	"github.com/LukeEvansTech/shelly-operator/internal/shelly"
 )
 
-// action kind constants (satisfies goconst lint rule).
-const (
-	actionCreate = "create"
-	actionDelete = "delete"
-	actionUpdate = "update"
-)
-
 // ---- helpers ---------------------------------------------------------------
 
 func jsonRaw(v any) *apiextensionsv1.JSON {
@@ -264,6 +257,37 @@ func TestScheduleActionsMultipleJobs(t *testing.T) {
 	// sync (enable also matches); firmware job is invisible.
 	if len(actions) != 1 || actions[0].kind != actionDelete || actions[0].id != 3 {
 		t.Fatalf("expected one delete for undeclared job, got %+v", actions)
+	}
+}
+
+// A changed job is rewritten in place: no free slot is needed for it.
+func TestScheduleActionsRewritesChangedJob(t *testing.T) {
+	spec := switchSetSpec("0 0 23 * * *", nil, true)
+	actions := scheduleActions(newSection(spec), []shelly.ScheduleJob{firmwareScheduleJob, switchSetJob(5, "@sunset")})
+	if len(actions) != 1 || actions[0].kind != actionUpdate || actions[0].id != 5 {
+		t.Fatalf("changed job must produce one update of job 5, got %+v", actions)
+	}
+	if actions[0].spec == nil || actions[0].spec.Timespec != spec.Timespec {
+		t.Errorf("update must carry the declared job, got %+v", actions[0].spec)
+	}
+}
+
+// Two jobs change at once: each keeps its calls and gets its own new time,
+// whatever order the profile declares them in.
+func TestScheduleActionsPairsJobsWithTheSameCalls(t *testing.T) {
+	off, on := switchSetSpec("0 0 7 * * *", nil, false), switchSetSpec("0 0 23 * * *", nil, true)
+	onJob, offJob := switchSetJob(1, "0 0 22 * * *"), switchSetJob(2, "0 0 6 * * *")
+	offJob.Calls = []shelly.ScheduleCall{{Method: "Switch.Set", Params: map[string]any{"id": float64(0), "on": false}}}
+
+	got := map[int]string{}
+	for _, a := range scheduleActions(newSection(off, on), []shelly.ScheduleJob{onJob, offJob}) {
+		if a.kind != actionUpdate || a.spec == nil {
+			t.Fatalf("want only updates, got %+v", a)
+		}
+		got[a.id] = a.spec.Timespec
+	}
+	if len(got) != 2 || got[1] != on.Timespec || got[2] != off.Timespec {
+		t.Errorf("job times = %v, want 1:%s 2:%s", got, on.Timespec, off.Timespec)
 	}
 }
 

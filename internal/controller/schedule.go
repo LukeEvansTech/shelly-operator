@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -34,14 +35,28 @@ func specIsUpdateJob(spec shellyv1alpha1.ScheduleJobSpec) bool {
 // Shelly.GetConfig.
 const sectionSchedule = "schedule"
 
+// The kinds of scheduleAction.
+const (
+	actionCreate = "create"
+	actionUpdate = "update"
+	actionDelete = "delete"
+)
+
 // scheduleAction describes a single unit of convergence work the operator
 // must perform on a device schedule job.
 type scheduleAction struct {
-	kind    string // "create", "delete", "update"
-	id      int    // device-assigned id (for delete/update)
-	job     shelly.ScheduleJob
+	kind string // actionCreate, actionUpdate or actionDelete
+	id   int    // device-assigned id (for delete/update)
+	job  shelly.ScheduleJob
+	// spec is the declared job to write (create, and update of a job whose
+	// content changed). When nil, job already holds what to write.
+	spec    *shellyv1alpha1.ScheduleJobSpec
 	finding drift.Finding
 }
+
+// documentedScheduleJobs is the number of schedule jobs Shelly documents per
+// device. It only explains a refused create: the device decides what it holds.
+const documentedScheduleJobs = 20
 
 // scheduleSectionOf returns the profile's schedule section, or nil when the
 // profile does not manage schedules.
@@ -123,9 +138,12 @@ func callsMatch(deviceCall shelly.ScheduleCall, specCall shellyv1alpha1.Schedule
 // The job's enable field is NOT part of the content match: a matching job
 // with a wrong enable value is an update, not a mismatch.
 func jobSpecMatchesDevice(job shelly.ScheduleJob, spec shellyv1alpha1.ScheduleJobSpec) bool {
-	if job.Timespec != spec.Timespec {
-		return false
-	}
+	return job.Timespec == spec.Timespec && jobCallsMatch(job, spec)
+}
+
+// jobCallsMatch reports whether a device job makes the declared calls, at
+// whatever time.
+func jobCallsMatch(job shelly.ScheduleJob, spec shellyv1alpha1.ScheduleJobSpec) bool {
 	if len(job.Calls) != len(spec.Calls) {
 		return false
 	}
@@ -142,10 +160,11 @@ func jobSpecMatchesDevice(job shelly.ScheduleJob, spec shellyv1alpha1.ScheduleJo
 // operation (create, delete, update) and one Finding per action. This
 // function contains no I/O and is pure -- safe to unit-test directly.
 //
-// Non-update jobs that exist on the device but are not declared in the spec
-// are deleted (the operator owns all non-firmware schedules when the section
-// is present). A device job is matched by content (timespec + calls), not by
-// id, because ids are device-assigned.
+// The operator owns all non-firmware schedules when the section is present. A
+// device job is matched by content (timespec + calls), not by id, because ids
+// are device-assigned. A device job that matches nothing is rewritten in place
+// into a declared job the device lacks, so a change needs no free slot. Only
+// the jobs left over after that pairing are created or deleted.
 func scheduleActions(section *shellyv1alpha1.ScheduleSection, deviceJobs []shelly.ScheduleJob) []scheduleAction {
 	if section == nil {
 		return nil
@@ -183,7 +202,7 @@ func scheduleActions(section *shellyv1alpha1.ScheduleSection, deviceJobs []shell
 				wantEnable := enableOf(spec)
 				if dj.Enable != wantEnable {
 					actions = append(actions, scheduleAction{
-						kind: "update",
+						kind: actionUpdate,
 						id:   dj.ID,
 						job: shelly.ScheduleJob{
 							ID:       dj.ID,
@@ -204,23 +223,45 @@ func scheduleActions(section *shellyv1alpha1.ScheduleSection, deviceJobs []shell
 		}
 	}
 
-	// Declared specs with no device match -> create.
-	for si, spec := range section.Jobs {
-		if matched[si] {
+	// Rewrite unmatched device jobs into unmatched declared ones. Jobs with the
+	// same calls go first, so a new time lands on the job it belongs to and a
+	// run that stops half-way leaves each remaining job doing what it did.
+	for _, sameCalls := range []bool{true, false} {
+		for si := range section.Jobs {
+			spec := &section.Jobs[si]
+			if matched[si] || specIsUpdateJob(*spec) {
+				continue // never write a Shelly.Update job here; firmware owns it.
+			}
+			for di, dj := range ownedJobs {
+				if deviceMatched[di] || (sameCalls && !jobCallsMatch(dj, *spec)) {
+					continue
+				}
+				matched[si], deviceMatched[di] = true, true
+				actions = append(actions, scheduleAction{
+					kind: actionUpdate,
+					id:   dj.ID,
+					spec: spec,
+					finding: drift.Finding{
+						Section: sectionSchedule,
+						Path:    fmt.Sprintf("job:%d", dj.ID),
+						Want:    fmt.Sprintf("spec:%d:timespec=%s", si, spec.Timespec),
+						Have:    "timespec=" + dj.Timespec,
+					},
+				})
+				break
+			}
+		}
+	}
+
+	// Declared specs with no device job left to rewrite -> create.
+	for si := range section.Jobs {
+		spec := &section.Jobs[si]
+		if matched[si] || specIsUpdateJob(*spec) {
 			continue
 		}
-		if specIsUpdateJob(spec) {
-			continue // never create a Shelly.Update job here; firmware owns it.
-		}
-		// Build the job struct; we don't have calls yet (error handled in
-		// applySchedule); store spec for later.
 		actions = append(actions, scheduleAction{
-			kind: "create",
-			job: shelly.ScheduleJob{
-				Enable:   enableOf(spec),
-				Timespec: spec.Timespec,
-			},
-			// specIdx stored implicitly via the finding path.
+			kind: actionCreate,
+			spec: spec,
 			finding: drift.Finding{
 				Section: sectionSchedule,
 				Path:    fmt.Sprintf("spec:%d:timespec=%s", si, spec.Timespec),
@@ -228,19 +269,15 @@ func scheduleActions(section *shellyv1alpha1.ScheduleSection, deviceJobs []shell
 				Have:    "absent",
 			},
 		})
-		// Store spec index in the job ID field (negative sentinel) so
-		// applySchedule can retrieve the full spec. We use -1-(si) to avoid
-		// collision with id=0.
-		actions[len(actions)-1].job.ID = -1 - si
 	}
 
-	// Device jobs with no declared match -> delete.
+	// Device jobs with no declared job left -> delete.
 	for di, dj := range ownedJobs {
 		if deviceMatched[di] {
 			continue
 		}
 		actions = append(actions, scheduleAction{
-			kind: "delete",
+			kind: actionDelete,
 			id:   dj.ID,
 			job:  dj,
 			finding: drift.Finding{
@@ -276,7 +313,8 @@ func appendScheduleFindings(ctx context.Context, c *shelly.Client, profile *shel
 
 // applySchedule converges the device's non-firmware schedule jobs to the
 // declared state. It re-fetches the job list (to get current ids) and then
-// performs creates, updates, and deletes in that order.
+// performs updates, creates, and deletes in that order. A plan never holds
+// both creates and deletes, so no job is missing while another is written.
 func applySchedule(ctx context.Context, c *shelly.Client, profile *shellyv1alpha1.ShellyProfile) error {
 	sec := scheduleSectionOf(profile)
 	if sec == nil {
@@ -286,38 +324,37 @@ func applySchedule(ctx context.Context, c *shelly.Client, profile *shellyv1alpha
 	if err != nil {
 		return fmt.Errorf("listing schedule jobs: %w", err)
 	}
-	actions := scheduleActions(sec, jobs)
 
-	// Apply in actions order: updates, then creates, then deletes (the order
-	// scheduleActions appends them). Creates always precede deletes, so a
-	// changed job's replacement exists before the old one is removed -- the
-	// device never has a momentarily-missing job.
-	for _, a := range actions {
-		switch a.kind {
-		case "create":
-			// Recover the spec index from the sentinel job ID.
-			si := -1 - a.job.ID
-			if si < 0 || si >= len(sec.Jobs) {
-				return fmt.Errorf("schedule: internal: invalid spec index %d", si)
-			}
-			spec := sec.Jobs[si]
-			calls, err := specCalls(spec.Calls)
+	held := len(jobs)
+	for _, a := range scheduleActions(sec, jobs) {
+		job := a.job
+		if a.spec != nil {
+			calls, err := specCalls(a.spec.Calls)
 			if err != nil {
 				return err
 			}
-			job := shelly.ScheduleJob{
-				Enable:   enableOf(spec),
-				Timespec: spec.Timespec,
+			job = shelly.ScheduleJob{
+				ID:       a.id,
+				Enable:   enableOf(*a.spec),
+				Timespec: a.spec.Timespec,
 				Calls:    calls,
 			}
+		}
+		switch a.kind {
+		case actionCreate:
 			if _, err := c.CreateSchedule(ctx, job); err != nil {
-				return fmt.Errorf("creating schedule job %q: %w", spec.Timespec, err)
+				if _, refused := errors.AsType[*shelly.RPCError](err); refused && held >= documentedScheduleJobs {
+					return fmt.Errorf("creating schedule job %q: the device already holds %d schedule jobs, declare fewer: %w",
+						job.Timespec, held, err)
+				}
+				return fmt.Errorf("creating schedule job %q: %w", job.Timespec, err)
 			}
-		case "update":
-			if err := c.UpdateSchedule(ctx, a.job); err != nil {
+			held++
+		case actionUpdate:
+			if err := c.UpdateSchedule(ctx, job); err != nil {
 				return fmt.Errorf("updating schedule job %d: %w", a.id, err)
 			}
-		case "delete":
+		case actionDelete:
 			if err := c.DeleteSchedule(ctx, a.id); err != nil {
 				return fmt.Errorf("deleting schedule job %d: %w", a.id, err)
 			}

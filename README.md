@@ -427,6 +427,14 @@ Devices leave the inventory until approved.
    kubectl apply --server-side --force-conflicts -f charts/shelly-operator/crds/
    ```
 
+   With the new CRDs in place you can approve devices while the old operator
+   still runs. It ignores `spec.approval`, and the new one uses it after its
+   first sweep, so those devices are unmanaged only until then. The old
+   operator does not record the ID: take it from your inventory, or from the
+   `id` that the device reports at `http://<address>/shelly`, and check that it
+   ends with the name of the object. Use `status.address` as the address. An
+   old operator that rewrites a device's labels removes the approval, so check
+   that every approval is still there just before step 2.
 2. Upgrade the operator. Set `discovery.cidrs` (or `--discovery-cidrs`)
    to cover the devices. With discovery disabled, waiting cannot populate
    `status.deviceID`.

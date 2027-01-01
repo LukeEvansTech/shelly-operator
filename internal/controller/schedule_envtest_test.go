@@ -2,6 +2,8 @@ package controller
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -606,5 +608,98 @@ func TestScheduleEnforceSecondReconcileIdempotent(t *testing.T) {
 	writesAfterSecond := countScheduleWrites(fake.RecordedCalls())
 	if writesAfterSecond != writesAfterFirst {
 		t.Errorf("second reconcile must be a no-op: writes %d -> %d", writesAfterFirst, writesAfterSecond)
+	}
+}
+
+// TestScheduleChangedJobConvergesOnAFullDevice: the device holds as many jobs
+// as it can, one of them has a new time in the profile. The change must land,
+// the other jobs must keep their ids, and the next cycle must write nothing.
+func TestScheduleChangedJobConvergesOnAFullDevice(t *testing.T) {
+	ns := newNamespace(t)
+	fake := &shellytest.Device{
+		ID:            "devsc12",
+		MAC:           "AABBCCDDEE5B",
+		Gen:           2,
+		InitialConfig: map[string]map[string]any{"sys": {"device": map[string]any{}}},
+		InitialSchedules: []map[string]any{
+			firmwareUpdateJob(),
+			deviceSwitchOnJob("0 0 21 * * *"), // the profile wants 22:00
+		},
+		MaxSchedules: 2,
+	}
+	srv := shellytest.New(fake)
+	defer srv.Close()
+
+	createDevice(t, ns, "AABBCCDDEE5B", hostOf(srv.URL), true, false, "")
+	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
+		Schedules: &shellyv1alpha1.ScheduleSection{
+			Jobs: []shellyv1alpha1.ScheduleJobSpec{nightlyOnSpec()},
+		},
+	})
+
+	r, _ := newReconciler()
+	dev := reconcile(t, r, ns, "aabbccddee5b")
+	cond := meta.FindStatusCondition(dev.Status.Conditions, shellyv1alpha1.ConditionInSync)
+	if cond == nil || cond.Status != metav1.ConditionTrue {
+		t.Fatalf("condition = %+v, want True", cond)
+	}
+
+	jobs := fake.ScheduleSnapshot()
+	if len(jobs) != 2 {
+		t.Fatalf("expected 2 jobs, got %d: %+v", len(jobs), jobs)
+	}
+	for i, want := range []string{"0 0 0 * * SUN,MON,TUE,WED,THU,FRI,SAT", "0 0 22 * * *"} {
+		if jobs[i]["timespec"] != want {
+			t.Errorf("job %d timespec = %v, want %s", i, jobs[i]["timespec"], want)
+		}
+	}
+
+	writes := countScheduleWrites(fake.RecordedCalls())
+	if writes != 1 {
+		t.Errorf("schedule writes = %d, want 1", writes)
+	}
+	reconcile(t, r, ns, "aabbccddee5b")
+	if after := countScheduleWrites(fake.RecordedCalls()); after != writes {
+		t.Errorf("second reconcile must be a no-op: writes %d -> %d", writes, after)
+	}
+}
+
+// TestScheduleTooManyJobsIsReported: the profile declares a job more than the
+// device can hold. The condition must say so, and no existing job is lost.
+func TestScheduleTooManyJobsIsReported(t *testing.T) {
+	ns := newNamespace(t)
+	fake := &shellytest.Device{
+		ID:            "devsc13",
+		MAC:           "AABBCCDDEE5C",
+		Gen:           2,
+		InitialConfig: map[string]map[string]any{"sys": {"device": map[string]any{}}},
+		MaxSchedules:  documentedScheduleJobs,
+	}
+	declared := make([]shellyv1alpha1.ScheduleJobSpec, 0, documentedScheduleJobs+1)
+	declared = append(declared, nightlyOnSpec())
+	for i := range documentedScheduleJobs {
+		job := deviceSwitchOnJob(fmt.Sprintf("0 %d 20 * * *", i))
+		fake.InitialSchedules = append(fake.InitialSchedules, job)
+		spec := nightlyOnSpec()
+		spec.Timespec = job["timespec"].(string)
+		declared = append(declared, spec)
+	}
+	srv := shellytest.New(fake)
+	defer srv.Close()
+
+	createDevice(t, ns, "AABBCCDDEE5C", hostOf(srv.URL), true, false, "")
+	createEnforceProfile(t, ns, shellyv1alpha1.ProfileConfig{
+		Schedules: &shellyv1alpha1.ScheduleSection{Jobs: declared},
+	})
+
+	r, _ := newReconciler()
+	dev := reconcile(t, r, ns, "aabbccddee5c")
+	cond := meta.FindStatusCondition(dev.Status.Conditions, shellyv1alpha1.ConditionInSync)
+	if cond == nil || cond.Status == metav1.ConditionTrue ||
+		!strings.Contains(cond.Message, "already holds 20 schedule jobs") {
+		t.Fatalf("condition = %+v, want the job limit named", cond)
+	}
+	if n := len(fake.ScheduleSnapshot()); n != documentedScheduleJobs {
+		t.Errorf("device holds %d jobs, want %d", n, documentedScheduleJobs)
 	}
 }

@@ -4,7 +4,7 @@ image:
   # Container image repository for the operator.
   repository: ghcr.io/lukeevanstech/shelly-operator
   # Image tag. Empty defaults to .Chart.AppVersion.
-  tag: "@sha256:e63c181a00d8ed030ac963e6cf0aca1db60aef4624af8d2c896ec6e6b390cd01"
+  tag: "@sha256:839b4af7cb736b631b251ed4d0f2c9020ae1542f599818a13f1cded67294945e"
   # Image pull policy.
   pullPolicy: IfNotPresent
 

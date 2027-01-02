@@ -12,10 +12,8 @@ import (
 func feedDev(name, addr string, online bool) shellyv1alpha1.ShellyDevice {
 	id := "fixture-" + name
 	return shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   name,
-			Labels: shellyv1alpha1.DeviceLabels("", "", 0),
-		},
+		Name:   name,
+		Labels: shellyv1alpha1.DeviceLabels("", "", 0),
 		Spec: shellyv1alpha1.ShellyDeviceSpec{
 			Approval: &shellyv1alpha1.DeviceApproval{DeviceID: id, Address: addr},
 		},

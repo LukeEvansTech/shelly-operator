@@ -21,8 +21,8 @@ func createDashDevice(t *testing.T, ns, mac, addr string, online bool, matchedPr
 	name := shellyv1alpha1.DeviceObjectName(mac)
 	id := shellytest.FixtureID(addr, name)
 	dev := &shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name,
-			Labels: shellyv1alpha1.DeviceLabels("SNPL-00112UK", "PlusPlugUK", 2)},
+		Namespace: ns, Name: name,
+		Labels: shellyv1alpha1.DeviceLabels("SNPL-00112UK", "PlusPlugUK", 2),
 		Spec: shellyv1alpha1.ShellyDeviceSpec{
 			Approval: &shellyv1alpha1.DeviceApproval{DeviceID: id, Address: addr},
 		},
@@ -88,15 +88,13 @@ func TestFleetShowsRoomAndType(t *testing.T) {
 	ns := newNamespace(t)
 	ctx := context.Background()
 	dev := &shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: ns, Name: "aabbccddef30",
-			Labels: map[string]string{
-				shellyv1alpha1.LabelModel:     "SNPL-00112UK",
-				shellyv1alpha1.LabelApp:       "PlusPlugUK",
-				shellyv1alpha1.LabelGen:       "2",
-				shellyv1alpha1.LabelRoom:      "lounge",
-				shellyv1alpha1.LabelAppliance: "lamp",
-			},
+		Namespace: ns, Name: "aabbccddef30",
+		Labels: map[string]string{
+			shellyv1alpha1.LabelModel:     "SNPL-00112UK",
+			shellyv1alpha1.LabelApp:       "PlusPlugUK",
+			shellyv1alpha1.LabelGen:       "2",
+			shellyv1alpha1.LabelRoom:      "lounge",
+			shellyv1alpha1.LabelAppliance: "lamp",
 		},
 	}
 	if err := k8sClient.Create(ctx, dev); err != nil {
@@ -118,7 +116,7 @@ func TestFleetShowsRoomAndType(t *testing.T) {
 
 func TestFleetShowsAvailableUpdate(t *testing.T) {
 	ns := newNamespace(t)
-	dev := &shellyv1alpha1.ShellyDevice{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "aabbccddef20"}}
+	dev := &shellyv1alpha1.ShellyDevice{Namespace: ns, Name: "aabbccddef20"}
 	if err := k8sClient.Create(context.Background(), dev); err != nil {
 		t.Fatal(err)
 	}

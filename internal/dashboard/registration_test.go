@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
@@ -38,8 +37,8 @@ func TestLiveReadRechecksBeforeSecret(t *testing.T) {
 				},
 			})
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "shelly-registry"},
-				Data:       map[string]string{name: `{}`},
+				Namespace: ns, Name: "shelly-registry",
+				Data: map[string]string{name: `{}`},
 			}
 			if err := k8sClient.Create(t.Context(), cm); err != nil {
 				t.Fatal(err)
@@ -85,11 +84,11 @@ func TestLiveReadRechecksBeforeConfig(t *testing.T) {
 		},
 	})
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "shelly-registry"},
-		Data:       map[string]string{name: `{}`},
+		Namespace: ns, Name: "shelly-registry",
+		Data: map[string]string{name: `{}`},
 	}
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "fixture", Labels: map[string]string{fleet.LabelCredential: "true"}},
+		Namespace: ns, Name: "fixture", Labels: map[string]string{fleet.LabelCredential: "true"},
 		StringData: map[string]string{"value": "fixture"},
 	}
 	for _, obj := range []client.Object{cm, secret} {

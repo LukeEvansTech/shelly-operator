@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -18,7 +17,7 @@ func createFeedDevice(t *testing.T, ns, mac, addr string, online bool) {
 	t.Helper()
 	ctx := context.Background()
 	dev := &shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: shellyv1alpha1.DeviceObjectName(mac)},
+		Namespace: ns, Name: shellyv1alpha1.DeviceObjectName(mac),
 	}
 	dev.Labels = shellyv1alpha1.DeviceLabels("", "", 0)
 	dev.Spec.Approval = &shellyv1alpha1.DeviceApproval{DeviceID: dev.Name, Address: addr}
@@ -141,8 +140,8 @@ func TestInitialInventoryWithEmptyFleet(t *testing.T) {
 	ns := newNamespace(t)
 	r := &Reconciler{Client: k8sClient, Reader: k8sClient, Namespace: ns, ConfigMapName: "inventory"}
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: r.ConfigMapName},
-		Data:       map[string]string{dataKey: "previous inventory"},
+		Namespace: ns, Name: r.ConfigMapName,
+		Data: map[string]string{dataKey: "previous inventory"},
 	}
 	if err := k8sClient.Create(t.Context(), cm); err != nil {
 		t.Fatal(err)

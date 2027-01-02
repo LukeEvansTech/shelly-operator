@@ -18,7 +18,7 @@ func hostOf(url string) string { return strings.TrimPrefix(url, "http://") }
 func createDashProfile(t *testing.T, ns string, cfg shellyv1alpha1.ProfileConfig) {
 	t.Helper()
 	p := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plugs"},
+		Namespace: ns, Name: "plugs",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelApp: "PlusPlugUK"}},
 			Mode:     shellyv1alpha1.ModeObserve,
@@ -131,7 +131,7 @@ func TestDeviceDetailShowsAvailableUpdate(t *testing.T) {
 	ns := newNamespace(t)
 	// Create device with AvailableFirmware set; offline so no live RPC is attempted.
 	dev := &shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "aabbccddef30"},
+		Namespace: ns, Name: "aabbccddef30",
 	}
 	if err := k8sClient.Create(context.Background(), dev); err != nil {
 		t.Fatal(err)

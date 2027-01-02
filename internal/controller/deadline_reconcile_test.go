@@ -38,7 +38,7 @@ func TestReconcileRespectsDeadlineDelayOnWatch(t *testing.T) {
 	r := &ShellyDeviceReconciler{Client: reader, Interval: time.Minute}
 	now := time.Now()
 	r.deadlines.now = func() time.Time { return now }
-	req := ctrl.Request{NamespacedName: client.ObjectKey{Name: "unit"}}
+	req := ctrl.Request{Name: "unit"}
 	ctx, cancel := context.WithDeadline(t.Context(), now.Add(-time.Second))
 	defer cancel()
 	if _, err := r.Reconcile(ctx, req); !errors.Is(err, context.DeadlineExceeded) {

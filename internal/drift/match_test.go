@@ -11,15 +11,15 @@ import (
 
 func profile(name string, priority int32, sel *metav1.LabelSelector) shellyv1alpha1.ShellyProfile {
 	return shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       shellyv1alpha1.ShellyProfileSpec{Selector: sel, Priority: priority},
+		Name: name,
+		Spec: shellyv1alpha1.ShellyProfileSpec{Selector: sel, Priority: priority},
 	}
 }
 
 func device(labels map[string]string, profileRef string) *shellyv1alpha1.ShellyDevice {
 	return &shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{Name: "aabbccddee01", Labels: labels},
-		Spec:       shellyv1alpha1.ShellyDeviceSpec{ProfileRef: profileRef},
+		Name: "aabbccddee01", Labels: labels,
+		Spec: shellyv1alpha1.ShellyDeviceSpec{ProfileRef: profileRef},
 	}
 }
 

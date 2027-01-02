@@ -16,10 +16,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -787,7 +787,7 @@ func (r *ShellyDeviceReconciler) stampEntry(ctx context.Context, dev *shellyv1al
 		key := shellyv1alpha1.LabelRegistryPrefix + k
 		// A malformed key would make every Patch fail and wedge the device,
 		// so skip it rather than take the whole reconcile down for a typo.
-		if errs := validation.IsQualifiedName(key); len(errs) > 0 {
+		if errs := content.IsLabelKey(key); len(errs) > 0 {
 			continue
 		}
 		want[key] = fleet.SanitizeLabel(v)

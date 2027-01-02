@@ -51,11 +51,9 @@ func createDevice(t *testing.T, ns, mac, addr string, online, paused bool, profi
 	name := shellyv1alpha1.DeviceObjectName(mac)
 	id := shellytest.FixtureID(addr, name)
 	dev := &shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: ns,
-			Name:      name,
-			Labels:    shellyv1alpha1.DeviceLabels("SNPL-00112UK", "PlusPlugUK", 2),
-		},
+		Namespace: ns,
+		Name:      name,
+		Labels:    shellyv1alpha1.DeviceLabels("SNPL-00112UK", "PlusPlugUK", 2),
 		Spec: shellyv1alpha1.ShellyDeviceSpec{
 			Paused: paused, ProfileRef: profileRef,
 			Approval: &shellyv1alpha1.DeviceApproval{DeviceID: id, Address: addr},
@@ -77,7 +75,7 @@ func createDevice(t *testing.T, ns, mac, addr string, online, paused bool, profi
 func createProfile(t *testing.T, ns string, cfg shellyv1alpha1.ProfileConfig) {
 	t.Helper()
 	p := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plugs"},
+		Namespace: ns, Name: "plugs",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelApp: "PlusPlugUK"}},
 			Mode:     shellyv1alpha1.ModeObserve,
@@ -209,8 +207,8 @@ func TestReconcileNameMapDrift(t *testing.T) {
 		Name: &shellyv1alpha1.NameSection{Managed: true},
 	})
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "shelly-names"},
-		Data:       map[string]string{"aabbccddee24": "rack-pdu"},
+		Namespace: ns, Name: "shelly-names",
+		Data: map[string]string{"aabbccddee24": "rack-pdu"},
 	}
 	if err := k8sClient.Create(context.Background(), cm); err != nil {
 		t.Fatal(err)
@@ -286,8 +284,8 @@ func TestReconcileProfileRefPin(t *testing.T) {
 	createDevice(t, ns, "AABBCCDDEE28", hostOf(srv.URL), true, false, "pinned")
 	createProfile(t, ns, shellyv1alpha1.ProfileConfig{}) // selector match, would win without pin
 	pin := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "pinned"},
-		Spec:       shellyv1alpha1.ShellyProfileSpec{Mode: shellyv1alpha1.ModeObserve},
+		Namespace: ns, Name: "pinned",
+		Spec: shellyv1alpha1.ShellyProfileSpec{Mode: shellyv1alpha1.ModeObserve},
 	}
 	if err := k8sClient.Create(context.Background(), pin); err != nil {
 		t.Fatal(err)
@@ -315,8 +313,8 @@ func TestReconcileDisplayNamePrecedence(t *testing.T) {
 		Name: &shellyv1alpha1.NameSection{Managed: true},
 	})
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "shelly-names"},
-		Data:       map[string]string{"aabbccddee29": "rack-pdu"},
+		Namespace: ns, Name: "shelly-names",
+		Data: map[string]string{"aabbccddee29": "rack-pdu"},
 	}
 	if err := k8sClient.Create(context.Background(), cm); err != nil {
 		t.Fatal(err)
@@ -399,7 +397,7 @@ func TestReconcileNameMapReadError(t *testing.T) {
 func createEnforceProfile(t *testing.T, ns string, cfg shellyv1alpha1.ProfileConfig) {
 	t.Helper()
 	p := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plugs"},
+		Namespace: ns, Name: "plugs",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelApp: "PlusPlugUK"}},
 			Mode:     shellyv1alpha1.ModeEnforce,
@@ -414,7 +412,7 @@ func createEnforceProfile(t *testing.T, ns string, cfg shellyv1alpha1.ProfileCon
 func createPasswordSecret(t *testing.T, ns, password string) {
 	t.Helper()
 	s := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "device-admin", Labels: map[string]string{"shelly.thirdimpact.io/credential": "true"}},
+		Namespace: ns, Name: "device-admin", Labels: map[string]string{"shelly.thirdimpact.io/credential": "true"},
 		StringData: map[string]string{"password": password},
 	}
 	if err := k8sClient.Create(context.Background(), s); err != nil {
@@ -882,7 +880,7 @@ func TestEnforceSwitchProtectionLimits(t *testing.T) {
 func createWifiSecret(t *testing.T, ns string) {
 	t.Helper()
 	s := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "wifi-creds", Labels: map[string]string{"shelly.thirdimpact.io/credential": "true"}},
+		Namespace: ns, Name: "wifi-creds", Labels: map[string]string{"shelly.thirdimpact.io/credential": "true"},
 		StringData: map[string]string{"new": "hunter2"},
 	}
 	if err := k8sClient.Create(context.Background(), s); err != nil {
@@ -1103,7 +1101,7 @@ func TestProfileRejectsSharedStaSta1SSID(t *testing.T) {
 	ns := newNamespace(t)
 	ctx := context.Background()
 	dup := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "dup-ssid"},
+		Namespace: ns, Name: "dup-ssid",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Mode: shellyv1alpha1.ModeObserve,
 			Config: shellyv1alpha1.ProfileConfig{
@@ -1123,7 +1121,7 @@ func TestProfileRejectsSharedStaSta1SSID(t *testing.T) {
 	}
 
 	ok := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "distinct-ssid"},
+		Namespace: ns, Name: "distinct-ssid",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Mode: shellyv1alpha1.ModeObserve,
 			Config: shellyv1alpha1.ProfileConfig{
@@ -2189,7 +2187,7 @@ func TestReconcileStampsAvailableFirmwareOnAuthedDevice(t *testing.T) {
 func createRebootProfile(t *testing.T, ns, mode string, cfg shellyv1alpha1.ProfileConfig) {
 	t.Helper()
 	p := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plugs"},
+		Namespace: ns, Name: "plugs",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector:           &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelApp: "PlusPlugUK"}},
 			Mode:               mode,
@@ -2486,7 +2484,7 @@ func TestNoRebootOutsideWindow(t *testing.T) {
 	createDevice(t, ns, "AABBCCDDEE95", hostOf(srv.URL), true, false, "")
 
 	p := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plugs"},
+		Namespace: ns, Name: "plugs",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector:           &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelApp: "PlusPlugUK"}},
 			Mode:               shellyv1alpha1.ModeEnforce,
@@ -2520,7 +2518,7 @@ func TestRebootInsideWindow(t *testing.T) {
 	createDevice(t, ns, "AABBCCDDEE96", hostOf(srv.URL), true, false, "")
 
 	p := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plugs"},
+		Namespace: ns, Name: "plugs",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector:           &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelApp: "PlusPlugUK"}},
 			Mode:               shellyv1alpha1.ModeEnforce,
@@ -2548,7 +2546,7 @@ func TestRebootInsideWindow(t *testing.T) {
 func createUpdateProfile(t *testing.T, ns, mode string, w *shellyv1alpha1.RebootWindow) {
 	t.Helper()
 	p := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plugs"},
+		Namespace: ns, Name: "plugs",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector:            &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelApp: "PlusPlugUK"}},
 			Mode:                mode,
@@ -2684,7 +2682,7 @@ func TestNoUpdateWhenNothingPending(t *testing.T) {
 func TestUpdateWhenAvailableRequiresWindow(t *testing.T) {
 	ns := newNamespace(t)
 	p := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plugs"},
+		Namespace: ns, Name: "plugs",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Mode:                shellyv1alpha1.ModeEnforce,
 			UpdateWhenAvailable: true,
@@ -2734,7 +2732,7 @@ func TestNoDeviceCallsWhileUpdateInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "plugs"},
+		Namespace: ns, Name: "plugs",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector:           &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelApp: "PlusPlugUK"}},
 			Mode:               shellyv1alpha1.ModeEnforce,

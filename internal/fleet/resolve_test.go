@@ -48,8 +48,8 @@ func (s stubReader) Get(ctx context.Context, key client.ObjectKey, obj client.Ob
 
 func dev(displayName string) *shellyv1alpha1.ShellyDevice {
 	return &shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "aabbccddee01"},
-		Spec:       shellyv1alpha1.ShellyDeviceSpec{DisplayName: displayName},
+		Namespace: "ns", Name: "aabbccddee01",
+		Spec: shellyv1alpha1.ShellyDeviceSpec{DisplayName: displayName},
 	}
 }
 

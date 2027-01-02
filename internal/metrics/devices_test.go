@@ -49,10 +49,8 @@ func newScheme() *runtime.Scheme {
 // makeDevice creates a ShellyDevice with the given status for use in tests.
 func makeDevice(name, mac, deviceName string, online bool, inSyncStatus metav1.ConditionStatus, availFW string) *shellyv1alpha1.ShellyDevice {
 	dev := &shellyv1alpha1.ShellyDevice{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: testNamespace,
-		},
+		Name:      name,
+		Namespace: testNamespace,
 		Status: shellyv1alpha1.ShellyDeviceStatus{
 			MAC:               mac,
 			DeviceName:        deviceName,
@@ -251,7 +249,7 @@ shelly_device_online{appliance="",mac="AABBCC003402",name="` + strings.Repeat("c
 // falls back (name -> on-device name -> object name; room/appliance empty).
 func TestDeviceCollector_RegistryLabels(t *testing.T) {
 	registry := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "shelly-registry", Namespace: testNamespace},
+		Name: "shelly-registry", Namespace: testNamespace,
 		Data: map[string]string{
 			"3c8a1fed2134": `{"name":"Sonos Living Room","room":"Garage","type":"sonos"}`,
 			"3c8a1fec6fe4": `{"name":"TV","room":"Master Bedroom","type":"tv"}`,
@@ -310,7 +308,7 @@ func (r *countingReader) Get(
 // reader: the device reader serves the list only.
 func TestDeviceCollector_RegistryReadOncePerScrape(t *testing.T) {
 	registry := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "shelly-registry", Namespace: testNamespace},
+		Name: "shelly-registry", Namespace: testNamespace,
 		Data: map[string]string{
 			"aabbcc005500": `{"name":"Lamp","room":"Office","type":"lamp"}`,
 			"aabbcc005501": `{"name":"Heater","room":"Garage","type":"heater"}`,
@@ -364,7 +362,7 @@ shelly_device_online{appliance="",mac="AABBCC005502",name="fan",room=""} 1
 // room/appliance are empty.
 func TestDeviceCollector_RegistryFallback(t *testing.T) {
 	malformed := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "shelly-registry", Namespace: testNamespace},
+		Name: "shelly-registry", Namespace: testNamespace,
 		Data: map[string]string{
 			"aabbcc006600": `{"name":`,
 			"aabbcc006601": `{"name":"Heater","room":"Garage","type":"heater"}`,
@@ -426,8 +424,8 @@ func TestDeviceCollector_RegistryKept(t *testing.T) {
 	const fallback = header + `shelly_device_online{appliance="",mac="AABBCC007700",name="on-device-name",room=""} 1
 `
 	registry := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "shelly-registry", Namespace: testNamespace},
-		Data:       map[string]string{"aabbcc007700": `{"name":"Lamp","room":"Office","type":"lamp"}`},
+		Name: "shelly-registry", Namespace: testNamespace,
+		Data: map[string]string{"aabbcc007700": `{"name":"Lamp","room":"Office","type":"lamp"}`},
 	}
 	devices := fake.NewClientBuilder().
 		WithScheme(newScheme()).
@@ -601,7 +599,7 @@ shelly_device_firmware_update_refused{appliance="",mac="AABBCC001302",name="fine
 // One read provides both the existing labels and the expected device set.
 func TestRegisteredDeviceCoverage(t *testing.T) {
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "registry", Namespace: testNamespace},
+		Name: "registry", Namespace: testNamespace,
 		Data: map[string]string{
 			"absent":  `{"name":"Lamp"}`,
 			"offline": `{}`,
@@ -677,8 +675,8 @@ func (r *overlappingReader) Get(ctx context.Context, key client.ObjectKey, obj c
 
 func TestRegistryDeletionDuringEarlierRead(t *testing.T) {
 	registry := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "registry", Namespace: testNamespace},
-		Data:       map[string]string{"device": `{"name":"Previous"}`},
+		Name: "registry", Namespace: testNamespace,
+		Data: map[string]string{"device": `{"name":"Previous"}`},
 	}
 	store := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(registry,
 		makeDevice("device", "device", "current", true, metav1.ConditionTrue, "")).Build()

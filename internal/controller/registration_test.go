@@ -23,7 +23,7 @@ func TestRegistrationRestoresOnlySelector(t *testing.T) {
 	createDevice(t, ns, name, hostOf(srv.URL), true, false, "")
 	cm := createRegistryCM(t, ns, nil)
 	p := &shellyv1alpha1.ShellyProfile{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "only"},
+		Namespace: ns, Name: "only",
 		Spec: shellyv1alpha1.ShellyProfileSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{shellyv1alpha1.LabelRoom: "test"}},
 			Mode:     shellyv1alpha1.ModeObserve,

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
@@ -94,7 +93,7 @@ func TestEarlyOwnKeyDoesNotRotateEnabledPassword(t *testing.T) {
 	createRegistryCM(t, ns, map[string]string{name: `{}`})
 	createEnforceProfile(t, ns, enrollingConfig())
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "device-admin", Labels: map[string]string{fleet.LabelCredential: "true"}},
+		Namespace: ns, Name: "device-admin", Labels: map[string]string{fleet.LabelCredential: "true"},
 		StringData: map[string]string{"password": shared, name: strings.Repeat("o", 12)},
 	}
 	if err := k8sClient.Create(t.Context(), secret); err != nil {

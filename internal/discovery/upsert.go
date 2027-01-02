@@ -29,9 +29,8 @@ func applyDevice(ctx context.Context, c client.Client, namespace string, now tim
 	err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &dev)
 	switch {
 	case apierrors.IsNotFound(err):
-		dev = shellyv1alpha1.ShellyDevice{ObjectMeta: metav1.ObjectMeta{
-			Namespace: namespace, Name: name, Labels: labels,
-		}}
+		dev = shellyv1alpha1.ShellyDevice{
+			Namespace: namespace, Name: name, Labels: labels}
 		if err := c.Create(ctx, &dev); err != nil {
 			return fmt.Errorf("discovery: create %s: %w", name, err)
 		}

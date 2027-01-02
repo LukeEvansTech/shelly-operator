@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	shellyv1alpha1 "github.com/LukeEvansTech/shelly-operator/api/v1alpha1"
 	"github.com/LukeEvansTech/shelly-operator/internal/fleet"
@@ -38,8 +37,8 @@ func TestLiveReadFollowsDevicePolicy(t *testing.T) {
 				},
 			})
 			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "shelly-registry"},
-				Data:       map[string]string{tc.key: `{}`},
+				Namespace: ns, Name: "shelly-registry",
+				Data: map[string]string{tc.key: `{}`},
 			}
 			if err := k8sClient.Create(t.Context(), cm); err != nil {
 				t.Fatal(err)
@@ -47,7 +46,7 @@ func TestLiveReadFollowsDevicePolicy(t *testing.T) {
 
 			if tc.policy.NeedsRegistry() {
 				secret := &corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "fixture", Labels: map[string]string{fleet.LabelCredential: "true"}},
+					Namespace: ns, Name: "fixture", Labels: map[string]string{fleet.LabelCredential: "true"},
 					StringData: map[string]string{"value": "fixture"},
 				}
 				if err := k8sClient.Create(t.Context(), secret); err != nil {

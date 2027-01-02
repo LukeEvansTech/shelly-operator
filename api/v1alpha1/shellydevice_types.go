@@ -101,6 +101,10 @@ type ShellyDeviceStatus struct {
 	// +optional
 	DeviceID string `json:"deviceID,omitempty"`
 
+	// IdentityRevision tracks ID and address changes.
+	// +optional
+	IdentityRevision int64 `json:"identityRevision,omitempty"`
+
 	// MAC as reported by the device (uppercase hex, no separators).
 	// +kubebuilder:validation:MaxLength=17
 	// +optional

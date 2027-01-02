@@ -1,0 +1,27 @@
+---
+# Accepted findings.
+misconfigurations:
+  - id: KSV-0041
+    paths:
+      - charts/shelly-operator/templates/clusterrole.yaml
+      - config/rbac/role.yaml
+    statement: >-
+      Needed. A profile names the Secret that holds its device password, so the names are not known
+      in advance. The role can only get a Secret, not list or change one.
+  - id: KSV-0049
+    paths:
+      - charts/shelly-operator/templates/clusterrole.yaml
+      - charts/shelly-operator/templates/role.yaml
+      - config/rbac/leader_election_role.yaml
+      - config/rbac/role.yaml
+    statement: >-
+      Needed. The operator writes the exporter's ConfigMap, and leader election uses one.
+  - id: KSV-0013
+    paths:
+      - config/manager/manager.yaml
+    statement: >-
+      A placeholder. "make deploy" sets the image before it applies this file.
+  - id: KSV-0125
+    statement: >-
+      Not used here. The check trusts only the scanner's built-in list of cloud registries, which
+      leaves out ghcr.io, where this image is published.

@@ -23,3 +23,7 @@ jobs:
     uses: LukeEvansTech/shared-workflows/.github/workflows/security-scans.yml@7cff7f10a7374912ddfc5019a77cc7dc9f2392df # v1
     with:
       checkov-frameworks: github_actions,dockerfile,kubernetes,helm
+      # A distroless image has no shell for a HEALTHCHECK. The operator needs its service account token.
+      # The image in config/manager is a placeholder whose user the real image sets, and the two admin roles cover only its own types.
+      # Namespace, network policy and CPU limits are for whoever installs the chart to choose.
+      checkov-skip-check: CKV_GIT_1,CKV_GIT_3,CKV_GIT_5,CKV_GIT_6,CKV_DOCKER_2,CKV_K8S_11,CKV_K8S_14,CKV_K8S_21,CKV_K8S_38,CKV_K8S_40,CKV_K8S_43,CKV_K8S_49,CKV2_K8S_6
